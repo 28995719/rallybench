@@ -14,7 +14,7 @@ import { Driver, newInput, type DriverMode } from '../physics/driver.ts';
 import { Ai, PACE, Plan } from '../physics/ai.ts';
 import { lerpCar, newCarState, turn } from '../physics/state.ts';
 import { CAR, DT } from '../physics/params.ts';
-import { Cameras, reach, LINE, MENU, POSTER, STOP, stopFor, type Shot, type View } from './cameras.ts';
+import { Cameras, reach, lowest, LINE, MENU, POSTER, STOP, stopFor, type Shot, type View } from './cameras.ts';
 import { Director } from './director.ts';
 import { Helmet } from './helmet.ts';
 import { Input } from './input.ts';
@@ -98,6 +98,8 @@ export class Game {
     for (const c of r.changes) { for (let n = c.after; n > 0 && this.phase !== 'finish'; n -= 8) { this.events.length = 0; this.steps(Math.min(n, 8), false); } if (this.phase === 'finish') break; if (c.back && this.driving) this.back(); i.steer = c.steer / 127; i.throttle = c.gas / 255; i.brake = c.brake / 255; i.handbrake = c.hand / 255; i.shiftUp = c.up; i.shiftDown = c.down; set(c.help, c.flags); }
     this.events.length = 0; this.input.clear(); this.show();
   }
+  /** Tangent of half the height of the picture, told by whoever draws it: the view out of the cockpit may go down only as far as there is a floor. */
+  set open(x: number) { this.cams.open = x; }
   /** How fast the world runs: 1, less in the slow motion of the replay, 0 while it is held. Rain, wind and spray should follow. */
   get flow() { return this.phase === 'replay' ? Math.min(1, Math.abs(this.playRate)) : 1; }
 
@@ -108,7 +110,7 @@ export class Game {
 
   // ---------------------------------------------------------------- one picture
   update(realDt: number) {
-    const dt = clamp(realDt, 0, .1), I = this.input; this.events.length = 0; if (realDt > 0) this.fps += (1 / Math.max(realDt, 1e-3) - this.fps) * .05; const G = this.car; I.moving = this.phase !== 'countdown' && Math.hypot(G.vx, G.vy) > 1.6; I.reach = reach(this.view.mode); I.poll(dt); this.commands();
+    const dt = clamp(realDt, 0, .1), I = this.input; this.events.length = 0; if (realDt > 0) this.fps += (1 / Math.max(realDt, 1e-3) - this.fps) * .05; const G = this.car; I.moving = this.phase !== 'countdown' && Math.hypot(G.vx, G.vy) > 1.6; I.reach = reach(this.view.mode); I.low = lowest(this.view.mode, this.cams.open); I.poll(dt); this.commands();
     if (this.phase === 'replay') this.play(dt); else if (this.phase !== 'pause') this.simulate(dt);
     const c = this.car; weatherAt(c.s, this.weather); const ph = this.phase, film = ph === 'replay', line = this.intro && ph === 'countdown' && this.count > COUNT - 2, watch = film ? this.watch : ph === 'menu' ? this.menuCamera : line || (ph === 'finish' && this.endT > 1.6) ? 'trackside' : this.camera, V = this.cams; V.shot = ph === 'menu' ? POSTER : line ? LINE : film ? this.director.at(this.playT).shot : ph === 'finish' && c.s > STOP.from ? this.last : this.director.shotAt(c.s); V.side = ph === 'menu' ? .3 : ph === 'finish' ? -.14 : 0; V.outside = ph === 'menu'; I.keep = watch === 'free'; for (const e of this.events) if (e.type === 'hit') { const x = e.vx ?? 0, y = e.vy ?? 0, v = hypot(x, y) || 1, sn = sin(c.yaw), cs = cos(c.yaw); this.cams.knock(e.strength, (x * cs - y * sn) / v, (x * sn + y * cs) / v); }
     if (this.phase !== 'pause' || realDt === 0) this.cams.update(c, watch, this.settings, I.look, dt, this.phase === 'pause', film ? this.playRate : 1); this.show(); if (this.phase === 'drive' || this.phase === 'countdown') this.shake(dt);

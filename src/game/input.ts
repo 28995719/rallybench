@@ -58,12 +58,12 @@ export class Input {
     // Looking around: all the way round, with any button of the mouse or with the right stick. While the car drives, the eyes go back to the road a moment after the hand has let go; when it stands, the view stays where it was left.
     const [l, r] = this.reach, all = l === -Infinity, held = this.drag || !!(lx || ly); if (this.mx || this.my) { L.yaw += this.mx * .0050; L.pitch -= this.my * .0034; this.mx = this.my = 0; }
     if (lx || ly) { if (this.moving || !all) { L.yaw += (lx * 1.5 - L.yaw) * (1 - Math.exp(-dt * 7)); L.pitch += (ly * .5 - L.pitch) * (1 - Math.exp(-dt * 7)); } else { L.yaw += lx * 2.6 * dt; L.pitch += ly * 1.2 * dt; } }
-    L.yaw = all ? L.yaw - 2 * Math.PI * Math.round(L.yaw / (2 * Math.PI)) : clamp(L.yaw, l, r); L.pitch = clamp(L.pitch, all ? -1.35 : -.9, .55); this.idle = held ? 0 : this.idle + dt; if (this.moving && this.idle > (this.wasStick ? .15 : .7) && !this.keep) { const k = Math.exp(-dt * 3.6); L.yaw = Math.abs(L.yaw) < 1e-4 ? 0 : L.yaw * k; L.pitch = Math.abs(L.pitch) < 1e-4 ? 0 : L.pitch * k; } if (held) this.wasStick = !this.drag; L.back = back;
+    L.yaw = all ? L.yaw - 2 * Math.PI * Math.round(L.yaw / (2 * Math.PI)) : clamp(L.yaw, l, r); L.pitch = clamp(L.pitch, this.low, .55); this.idle = held ? 0 : this.idle + dt; if (this.moving && this.idle > (this.wasStick ? .15 : .7) && !this.keep) { const k = Math.exp(-dt * 3.6); L.yaw = Math.abs(L.yaw) < 1e-4 ? 0 : L.yaw * k; L.pitch = Math.abs(L.pitch) < 1e-4 ? 0 : L.pitch * k; } if (held) this.wasStick = !this.drag; L.back = back;
   }
   /** the view stays where the mouse left it, also while the car drives (photo mode) */
   keep = false;
-  /** Set by the game before every poll: does the car drive? How far may the view turn, rad to the left and to the right; -Infinity, Infinity = all the way round */
-  moving = false; reach: readonly [number, number] = [-Infinity, Infinity];
+  /** Set by the game before every poll: does the car drive? How far may the view turn, rad to the left and to the right; -Infinity, Infinity = all the way round. And how far down */
+  moving = false; reach: readonly [number, number] = [-Infinity, Infinity]; low = -1.35;
   private wasStick = false;
 
   /** Shake all gamepads: strong = heavy motor, weak = light motor, 0 … 1. */
