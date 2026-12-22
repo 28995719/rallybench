@@ -8,7 +8,7 @@ Files: `public/assets/car/{cabin,driver,wheel}*`, `pano.pack`. Scripts: `pipelin
 | set | near triangles (drawn from the seat / not in sight / glass) | far | pack | atlas, light pictures |
 |---|---|---|---|---|
 | cabin | 272,511 (184,651 / 48,266 / 39,594) | 35,365 | 3.67 MB | 4096, 2048 |
-| driver | 203,588 (178,588 / 25,000 / 0) | 20,670 | 12.50 MB (109,072 points in 23 steering shapes, 28,533 of them in 3 more of the right glove) | 4096, 2048 |
+| driver | 209,503 (173,853 / 24,975 / 10,675) | 20,616 | 12.55 MB (108,746 points in 23 steering shapes, 28,712 of them in 3 more of the right glove) | 4096, 2048 |
 | wheel | 33,202 (31,239 / 1,963 / 0) | 3,834 | .48 MB | 2048, 1024 |
 
 Hull for hiding the world: 3,850 triangles. Everything together 81 MB, largest file 12.5 MB. Texels per pixel in the film frame at 2560 x 1440, mean (share of the pixels below 1): cabin 1.19 (3.4 %), driver 1.38 (.5 %), wheel 2.55 (0).
@@ -37,6 +37,7 @@ Checks: `in_ref.py` (Cycles), `in_shot.mjs` (proof page, linear), `in_compare.py
 - **Skeleton**: first the shape for the steering angle (or of the glove off the wheel), then two bones per point. Arms: seat, chest, collar bone, upper arm, the same at the elbow, forearm, the same at the wrist, hand; legs: seat, thigh, shin, foot; neck: seat, chest, head. Hands and heels stay where they hold, arms and legs follow from the place of the trunk.
 - **Rim**: the shadow of the right hand is baked into it. `hands_rim_held` is the piece under the hand; while the hand is away, `hands_rim_free` takes its place, made of pieces without a hand that are turned to there. Only one of the two is drawn.
 - **Palm and patches**: the film never shows the inside of the right hand. `gloves_palm` closes it with leather from a smooth place of the glove. The reduced mesh keeps only what could be seen with both hands on the wheel; `patch` compares it with the original in poses on the whole way to the levers and brings back what is missing (`*_patch`).
+- **Right shoulder**: in the simulated cloth the folds of the right upper arm turn over; with the hand at a lever that looked torn. `flat` in `in_body.py what=rig` puts a smooth sheet in their place in all 23 shapes and leaves out the lining under it, `patch` draws the few triangles that still show their wrong side from both sides, `what=light` gives light to the places that only the hand on the wheel had made dark (armpit, folds). It reads the light pictures of `in_tex.py` from `BUILD_DIR/car_in/rim`: copy them there after every new `in_tex.py`, run it after `what=rig`.
 - **Light maps without the bump** of the material (`meta` says so): the shader applies the bump. All hits after the first use the baked colours in grey, so one bake holds three lobes.
 - **Side and rear panes let 20 % through** (`FILM_SHARE` in `in_light.py`). The film renders without caustics and loses about 80 % of the diffuse light behind these panes; measured with `in_film.py`. Reflections in the film do see through the panes: bare metal should be baked with `panes=clear`.
 - **Lamps** (`*_fill`): the four soft lamps of the film with all bounces and gain 1.

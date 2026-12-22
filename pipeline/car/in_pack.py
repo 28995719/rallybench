@@ -156,6 +156,7 @@ def copies(s, r, objs, names, fi, fo):
             z = np.load(p); n = len(r["vp"]); q = z["tri"][:, 0]; vobj = np.empty(len(z["src"]), "i4"); vobj[z["tri"].ravel()] = np.repeat(z["obj"], 3)
             for a, x in (("vp", d["P"][z["src"]]), ("vn", z["nrm"]), ("uv", z["uv"]), ("src", z["src"]), ("vobj", vobj)): r[a] = np.concatenate([r[a], x.astype(r[a].dtype)])
             nd = np.array([node_of(s, x) for x in objs])[z["obj"]]; out += [(f"patch", 0, (z["tri"][nd == x] + n).astype("u4"), z["obj"][nd == x]) for x in sorted(set(nd))]
+            nd = np.array([node_of(s, x) for x in objs])[z["flip_obj"]]; out += [("patch", 0, z["flip"][nd == x].astype("u4"), z["flip_obj"][nd == x]) for x in sorted(set(nd))]
         return out, None, None
     if s != "wheel": return [], None, None
     W = np.array(node_frames()[0]); on = np.isin(names, ("Rim", "Stitching", "Stitching.in")); out = []; vp = r["vp"].copy()
@@ -170,7 +171,7 @@ def copies(s, r, objs, names, fi, fo):
 
 def build(s):
     """Vertex and index buffers in the format of ASSETS.md -> raw pack and the frame data for the normal map."""
-    r = dict(np.load(f"{OUT}/red_{s}.npz")); fi, fo, fk = far(s); src = json.load(open(f"{OUT}/src_{s}.json")); objs = src["objects"]; node = np.array([node_of(s, o) for o in objs]); names = np.array([o["name"] for o in objs]); long = lambda t, o: np.char.startswith(names[o], "GLOVE") & (np.linalg.norm(r["vp"][t] - r["vp"][np.roll(t, 1, 1)], axis=2).max(1) > .08)      # a few triangles of the glove straps run right through the hand: they would stick out when it opens
+    r = dict(np.load(f"{OUT}/red_{s}.npz")); fi, fo, fk = far(s); src = json.load(open(f"{OUT}/src_{s}.json")); objs = src["objects"]; node = np.array([node_of(s, o) for o in objs]); names = np.array([o["name"] for o in objs]); lining = np.zeros(len(r["vp"]), bool) if s != "driver" else np.isin(r["src"], np.load(f"{OUT}/body.npz")["lining"]); long = lambda t, o: lining[t].any(1) | np.char.startswith(names[o], "GLOVE") & (np.linalg.norm(r["vp"][t] - r["vp"][np.roll(t, 1, 1)], axis=2).max(1) > .08)      # a few triangles of the glove straps run right through the hand: they would stick out when it opens; and lining under the smoothed sleeve (flat() in in_body.py)
     stay = ~long(r["tri"], r["obj"]); r.update({k: r[k][stay] for k in ("tri", "obj", "kind", "flag", "mat")}); stay = ~long(fi, fo); fi, fo, fk = fi[stay], fo[stay], fk[stay]; ri, ro, rk_, rf = r["tri"], r["obj"], r["kind"], r["flag"]; hero = (rf & 3 > 0).astype(int); d = np.load(f"{OUT}/src_{s}.npz")
     more, h0, h1 = copies(s, r, objs, names, fi, fo); T, extra, nodes = [], [], []; F = frames(s); vo = r["vobj"]; vn_ = node[vo]; none = lambda t, h: np.where(h, "rim_held", "") if h is not None else np.full(len(t), "", "U8")
     for nd in ORDER[s]:
@@ -212,7 +213,7 @@ def build(s):
     arr = dict(vb=vb, ib=T.astype("u4").reshape(-1)); hints = dict(vb="vertex", ib="index"); meta = dict(set=s, nodes=mn, normals=NORMALS, atlas=SIZE[s], triangles={"0": int(near.sum()), "1": int((~near).sum())})
     if s == "driver":
         k = np.isin(vnode, MORPHS); n = int(k.sum()); assert k[:n].all(); at = np.full(len(d["P"]), -1, "i8"); at[d["M_i"]] = np.arange(len(d["M_i"])); v = r["src"][used[:n]]; mv = at[v]; assert (mv >= 0).all(), "a point without pose"
-        M, ang = z["rest"], src["angles"]; ob_ = np.array([node_of(s, o) in MORPHS for o in objs]); keep = ob_[d["OBJ"]] & (at[d["T"][:, 0]] >= 0); tl = at[d["T"][keep]]; n0 = smooth_normals(M[ang.index(0)].astype("f8"), tl)[mv]
+        M, ang = z["rest"], src["angles"]; ob_ = np.array([node_of(s, o) in MORPHS for o in objs]); keep = ob_[d["OBJ"]] & (at[d["T"][:, 0]] >= 0); tl = at[d["T"][keep]]; n0 = smooth_normals(d["P"][d["M_i"]].astype("f8"), tl)[mv]          # the shapes may be smoother than the mesh that the normals were made for (flat() in in_body.py)
         g = np.flatnonzero(np.char.startswith(names[vo[used[:n]]], "GLOVE_R")); assert g[-1] == n - 1 and len(g) == n - g[0]; hand = np.arange(n) >= g[0]; layers = [(M[i], np.ones(n, bool)) for i in range(len(ang))]                                                                         # all points in 23 steering shapes, then the right glove in its three other shapes
         for x in z["extra"]: q = M[ang.index(0)].copy(); q[at[z["right"]]] = x; layers.append((q, hand))
         sc = max(5e-5, max(float(np.abs(q[mv] - P[:n]).max()) for q, _ in layers) / 32767); mp, mnn = [], []
