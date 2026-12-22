@@ -2,6 +2,7 @@
  *
  * A contact takes away the speed into the obstacle at once (impulse) and rubs along it; what is left of an overlap is pushed out bit by bit. So a car cannot get stuck in anything, and no contact can add energy. */
 import type { Solid, StagePoint } from '../world/track.ts';
+import { newTouch, type Touch } from '../damage/types.ts';
 import type { Car } from './car.ts';
 import { DT } from './params.ts';
 import { turn as turnTo } from './state.ts';
@@ -31,6 +32,8 @@ export class Collider {
   readonly before = new Float64Array(3);
   /** what push() works against: index in track.solids, −1 = the ground, −2 = something that breaks away and tells it by itself */
   private at = -1;
+  /** Somebody who wants to know where the body touches something (the dents in the picture). It is only told: nothing of the drive depends on it, and it must not change the car. The object is used again for the next touch. */
+  onTouch: ((q: Touch) => void) | null = null; private told: Touch = newTouch();
 
   constructor(car: Car) { this.car = car; this.broken = new Uint8Array(car.track.solids.length); }
 
@@ -41,13 +44,18 @@ export class Collider {
 
   /** Stop the movement of the body point r (car space, from the centre of mass) against the direction n (car space, away from the obstacle). most = largest impulse, N s; arm < 1 = the crumpled metal passes the push on nearer to the centre of mass, so it turns the car less. Returns the speed that was in it. */
   private push(rx: number, ry: number, rz: number, nx: number, ny: number, nz: number, bounce: number, rub: number, most = 1e9, arm = 1): number {
-    const c = this.car, p = c.p, R = c.R, v = c.vel, w = c.rot, iM = 1 / (p.bodyMass + 4 * p.cornerMass), i0 = 1 / p.Ipitch, i1 = 1 / p.Iroll, i2 = 1 / p.Iyaw; rx *= arm; ry *= arm; rz *= arm;
+    const c = this.car, p = c.p, R = c.R, v = c.vel, w = c.rot, iM = 1 / (p.bodyMass + 4 * p.cornerMass), i0 = 1 / p.Ipitch, i1 = 1 / p.Iroll, i2 = 1 / p.Iyaw; rx *= arm; ry *= arm; rz *= arm; this.told.dv = 0;
     const vx = v[0] * R[0] + v[1] * R[1] + v[2] * R[2] + w[1] * rz - w[2] * ry, vy = v[0] * R[3] + v[1] * R[4] + v[2] * R[5] + w[2] * rx - w[0] * rz, vz = v[0] * R[6] + v[1] * R[7] + v[2] * R[8] + w[0] * ry - w[1] * rx, vn = vx * nx + vy * ny + vz * nz; if (vn >= 0) return 0;
     const a0 = ry * nz - rz * ny, a1 = rz * nx - rx * nz, a2 = rx * ny - ry * nx, J = Math.min(-vn * (1 + (vn < -1 ? bounce : 0)) / (iM + a0 * a0 * i0 + a1 * a1 * i1 + a2 * a2 * i2), most); let jx = J * nx, jy = J * ny, jz = J * nz;
     let tx = vx - vn * nx, ty = vy - vn * ny, tz = vz - vn * nz; const vt = Math.sqrt(tx * tx + ty * ty + tz * tz);
     if (vt > 1e-4) { tx /= vt; ty /= vt; tz /= vt; const b0 = ry * tz - rz * ty, b1 = rz * tx - rx * tz, b2 = rx * ty - ry * tx, K = Math.min(rub * J, vt / (iM + b0 * b0 * i0 + b1 * b1 * i1 + b2 * b2 * i2)); jx -= K * tx; jy -= K * ty; jz -= K * tz; }
     const mx = jx * iM, my = jy * iM, mz = jz * iM; c.jolt[0] += mx; c.jolt[1] += my; c.jolt[2] += mz; v[0] += R[0] * mx + R[3] * my + R[6] * mz; v[1] += R[1] * mx + R[4] * my + R[7] * mz; v[2] += R[2] * mx + R[5] * my + R[8] * mz; w[0] += (ry * jz - rz * jy) * i0; w[1] += (rz * jx - rx * jz) * i1; w[2] += (rx * jy - ry * jx) * i2;
-    if (vt > c.scrape) { c.scrape = vt; c.scrapeSolid = this.at === -2 ? -1 : this.at; } const took = J * iM; if (took > c.hit && this.at > -2) { c.hit = took; c.hitSolid = this.at; c.hitSide = clamp(rx / (.8 * arm), -1, 1); } return -vn;
+    if (vt > c.scrape) { c.scrape = vt; c.scrapeSolid = this.at === -2 ? -1 : this.at; } const took = J * iM, q = this.told; q.dv = took; q.sx = tx * vt; q.sy = ty * vt; q.sz = tz * vt; if (took > c.hit && this.at > -2) { c.hit = took; c.hitSolid = this.at; c.hitSide = clamp(rx / (.8 * arm), -1, 1); } return -vn;
+  }
+
+  /** After a push: r = place from the centre of mass, n = direction away from the obstacle, both in car space; top = height of the obstacle in car space. */
+  private tell(solid: number, r: number, top: number, rx: number, ry: number, rz: number, nx: number, ny: number, nz: number) {
+    const q = this.told, f = this.onTouch; if (!f || q.dv <= 0) return; const p = this.car.p, R = this.car.R; q.solid = solid; q.r = r; q.top = top; q.x = rx; q.y = ry + p.cgY; q.z = rz + p.cgZ; q.nx = nx; q.ny = ny; q.nz = nz; q.ux = R[2]; q.uy = R[5]; q.uz = R[8]; f(q);
   }
 
   step() { this.before.set(this.car.vel); this.solids(); this.at = -1; this.ground(); }
@@ -68,11 +76,11 @@ export class Collider {
       if (o.kind === 'fixed') {
         if (up < .34) {
           // a low stone or pipe: the car bumps over it, the sheet metal below the bumper takes a knock; a slow car shoves it out of the way
-          if (deep < .5) { const k = up / .34, slow = clamp((hypot(c.vel[0], c.vel[1]) - 2) / 4, 0, 1); this.push(rx, ry, rz, nx * .9, ny * .9, nz * .9 + .44, 0, .3, (5e3 + 47e3 * slow) * k * k * DT, .77); } continue;
+          if (deep < .5) { const k = up / .34, slow = clamp((hypot(c.vel[0], c.vel[1]) - 2) / 4, 0, 1); this.push(rx, ry, rz, nx * .9, ny * .9, nz * .9 + .44, 0, .3, (5e3 + 47e3 * slow) * k * k * DT, .77); this.tell(o.index, o.r, up + .19, rx, ry, rz, nx, ny, nz); } continue;
         }
-        this.trunk(o, lx, ey, rx, ry, rz, wx, wy, deep);
+        this.trunk(o, lx, ey, rx, ry, rz, wx, wy, deep); this.tell(o.index, o.r, up + .19, rx, ry, rz, nx, ny, nz);
       } else if (o.kind === 'breaks') {
-        const v = c.vel, sp = hypot(v[0], v[1]), hit = this.push(rx, ry, rz, nx, ny, nz, 0, .2, (o.mass * 1.6 * sp + 6) * .5, .77); if (hit > .8 || deep > .12) { this.broken[o.index] = 1; this.brokenList.push(o.index); c.emitHit(Math.min(.5, .05 + o.mass * sp * .0016), rx / .8, o.index); }
+        const v = c.vel, sp = hypot(v[0], v[1]), hit = this.push(rx, ry, rz, nx, ny, nz, 0, .2, (o.mass * 1.6 * sp + 6) * .5, .77); this.tell(o.index, o.r, up + .19, rx, ry, rz, nx, ny, nz); if (hit > .8 || deep > .12) { this.broken[o.index] = 1; this.brokenList.push(o.index); c.emitHit(Math.min(.5, .05 + o.mass * sp * .0016), rx / .8, o.index); }
       } else {
         const v = c.vel, sp = hypot(v[0], v[1]), a = Math.min(1, deep / .4) * (BUSH.thin + BUSH.thick * o.r) * (BUSH.bend + BUSH.sweep * sp * sp) * DT, k2 = Math.min(a, .2 * sp) / Math.max(sp, 1); v[0] -= v[0] * k2; v[1] -= v[1] * k2; c.rot[2] += (rx > 0 ? -1 : 1) * k2 * sp * BUSH.turn; this.brush = Math.max(this.brush, Math.min(1, deep / .4) * Math.min(1, sp / 14)); if (this.brush * 2 > c.scrape) { c.scrape = this.brush * 2; c.scrapeSolid = o.index; } c.hitSide = clamp(rx / .8, -1, 1);
       }
@@ -107,7 +115,7 @@ export class Collider {
       if (--this.wait[k / 3] > 0) continue; const rx = POINTS[k], ry = POINTS[k + 1] - p.cgY, rz = POINTS[k + 2] - p.cgZ, x = pos[0] + R[0] * rx + R[3] * ry + R[6] * rz, y = pos[1] + R[1] * rx + R[4] * ry + R[7] * rz, z = pos[2] + R[2] * rx + R[5] * ry + R[8] * rz;
       g.project(x, y, c.s + ry, this.sd); const s = this.sd.s, d = this.sd.d, h = g.height(s, d); if (z > h) { this.wait[k / 3] = Math.min((z - h) * close, 12); continue; }
       const e = .12, gs = (g.height(s + e, d) - g.height(s - e, d)) / (2 * e), gd = (g.height(s, d + e) - g.height(s, d - e)) / (2 * e), hd = c.road.heading + c.road.curvature * (s - c.s), sh = sin(hd), ch = cos(hd); let nx = -gs * sh - gd * ch, ny = -gs * ch + gd * sh; const nz = 1 / Math.sqrt(1 + nx * nx + ny * ny); nx *= nz; ny *= nz;
-      const deep = (h - z) * nz; this.push(rx, ry, rz, nx * R[0] + ny * R[1] + nz * R[2], nx * R[3] + ny * R[4] + nz * R[5], nx * R[6] + ny * R[7] + nz * R[8], 0, .45); const m = Math.min(deep * .12, .02); pos[0] += nx * m; pos[1] += ny * m; pos[2] += nz * m;
+      const deep = (h - z) * nz, ax = nx * R[0] + ny * R[1] + nz * R[2], ay = nx * R[3] + ny * R[4] + nz * R[5], az = nx * R[6] + ny * R[7] + nz * R[8]; this.push(rx, ry, rz, ax, ay, az, 0, .45); this.tell(-1, 0, 0, rx, ry, rz, ax, ay, az); const m = Math.min(deep * .12, .02); pos[0] += nx * m; pos[1] += ny * m; pos[2] += nz * m;
     }
   }
 }

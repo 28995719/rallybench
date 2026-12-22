@@ -4,6 +4,7 @@ import type { ViewData } from './view';
 import type { FilmLook } from './post/looks';
 import type { ScatterView } from './scatter';
 import type { CarEvent, CarState } from '../types';
+import type { DamageNow } from '../damage/types';
 
 /** Everything a frame depends on. */
 export interface FrameInput {
@@ -28,6 +29,8 @@ export interface FrameInput {
   lodScale: number;
   /** the car itself: steering, wheels, head, lever, engine speed (none = everything at rest) and what has just happened to it */
   state?: CarState | null; events?: readonly CarEvent[];
+  /** what is bent and broken, and the moment of it that is to be seen (seconds on the tape; runs backwards in a replay that is wound back). none = the car is whole */
+  damage?: DamageNow | null;
   /** the camera has jumped: forget the pictures of the past */
   cut?: boolean;
   /** lens, film stock and print (default: HERO in the cockpit, OUTSIDE elsewhere); strength of the grain, 1 = film; how much the exposure follows the light, 1 = film */

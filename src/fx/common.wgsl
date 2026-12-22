@@ -8,7 +8,7 @@ struct FxFrame {
   carVel: vec3f, tail: f32,             // velocity of the car, tail lamps
   births: vec4u,                        // drops: births in this picture, place of the first one in the ring, first living one, number of those
   puffs: vec4u,                         // mist: the same
-  jobs: vec4u,                          // jobs for drops, for mist, first job for mist
+  jobs: vec4u,                          // jobs for drops, for mist, first job for mist, clouds after a blow
   mist: vec4f,                          // size of the mist picture, 1 / size
   lens: vec4f,                          // radius of the opening of the lens, 1 / distance where it is sharp, log2 of the distance of the car, light of the flame at the exhaust
   flame: vec4f,                         // its length, which shape, strength; how much detail there may be, 0 .. 1

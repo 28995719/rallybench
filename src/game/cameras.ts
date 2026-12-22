@@ -2,6 +2,7 @@
 import type { CameraMode, CarState, Settings } from '../types.ts';
 import { centrePoint, type Solid, type StagePoint, type Track } from '../world/track.ts';
 import { turn } from '../physics/state.ts';
+import type { Jerk } from '../damage/model.ts';
 import { FINISH, START } from './stage.ts';
 import { carMatrix, clamp, lookAt, m4, mul, nudge, sst, vnoise, type M4 } from './mat.ts';
 
@@ -89,7 +90,7 @@ export class Cameras {
   readonly view: View = { mode: 'cockpit', matrix: m4(), fov: 66, inCar: m4(), car: m4(), cut: true, distance: 1, shot: '' };
   private track: Track; private hero = base(HERO); private bonnet = base(BONNET); private inCar = m4(); private last = ''; private P = centrePoint(); private sd: StagePoint = { s: 0, d: 0 }; private near: Solid[] = []; private hintS = 0; private w = { x: 0, y: 0, z: 0 };
   // slow movements
-  private lookYaw = new Follow(); private lookPitch = new Follow(); private leanX = new Follow(); private leanY = new Follow(); private leanZ = new Follow(); private dir = new Follow(); private cz = new Follow(); private dist = new Follow(); private aimA = new Follow(); private aimE = new Follow(); private zoom = 1; private az = 0; private time = 0; private hold = 0; private shotTime = 0; private free = { x: 0, y: 0, z: 0, on: false }; private shock = 0; private ringP = new Follow(); private ringR = new Follow(); private ringY = new Follow();
+  private lookYaw = new Follow(); private lookPitch = new Follow(); private leanX = new Follow(); private leanY = new Follow(); private leanZ = new Follow(); private dir = new Follow(); private cz = new Follow(); private dist = new Follow(); private aimA = new Follow(); private aimE = new Follow(); private zoom = 1; private az = 0; private time = 0; private hold = 0; private shotTime = 0; private free = { x: 0, y: 0, z: 0, on: false }; private shock = 0;
 
   /** camera for 'trackside' that somebody else has chosen (replay, start line), else the one of the place on the stage */
   shot: Shot | null = null;
@@ -101,6 +102,10 @@ export class Cameras {
   outside = false;
   /** the second, farther place behind the car */
   far = false;
+  /** what has shaken the car, and the time of this picture on the same clock */
+  jerks: readonly Jerk[] = []; now = 0;
+  /** where a hit throws a camera at this moment, 1 = as far as it goes: to the right, ahead and up in the car */
+  private thrown = [0, 0, 0];
   private sideNow = 0;
 
   constructor(track: Track) { this.track = track; }
@@ -108,8 +113,10 @@ export class Cameras {
   /** Next picture starts from scratch (new run, reset, replay). */
   jump() { this.last = ''; }
 
-  /** The car has hit something: strength 0 … 1, x and y = direction of travel in the car (right, forward). What is fixed to the car is thrown that way and rings for half a second. */
-  knock(strength: number, x: number, y: number) { const a = Math.sqrt(clamp(strength, 0, 1)) * .4 + strength * .6; this.ringP.v -= 2.4 * a * y; this.ringR.v += 1.7 * a * x; this.ringY.v += 1.0 * a * x; this.leanX.v += .9 * a * x; this.leanY.v += 1.1 * a * y; }
+  /** A hit stops the car, and the camera on it goes on: one hard movement, then its mount pulls it back and it swings once or twice, all within .4 s. The more speed the car has lost the farther. Only a matter of the time, so the replay shows the same at every speed. */
+  private hit() {
+    const o = this.thrown; o[0] = o[1] = o[2] = 0; for (let i = this.jerks.length - 1; i >= 0; i--) { const q = this.jerks[i], a = this.now - q.t; if (a <= 0) continue; if (a > .5) break; const v = Math.hypot(q.x, q.y, q.z), k = 1.6 * (1 - Math.exp(-(v - 1) / 8)) * Math.exp(-10 * a) * Math.sin(28 * a) / v; o[0] -= q.x * k; o[1] -= q.y * k; o[2] -= q.z * k; }
+  }
 
   /** One frame. mode 'trackside' chooses the shots by itself, or takes `shot`. rate = speed of the pictures in the replay: 1, slow motion, winding. */
   update(c: CarState, mode: CameraMode, st: Settings, look: Look, dt: number, still = false, rate = 1) {
@@ -117,7 +124,7 @@ export class Cameras {
     if (look.back && (mode === 'cockpit' || mode === 'bonnet')) mode = 'chase';
     const V = this.view, k = st.cameraShake; this.time += dt; V.mode = mode; V.cut = false; carMatrix(c.x, c.y, c.z, c.yaw, c.pitch, c.roll, V.car); this.zoom += (look.zoom - this.zoom) * (1 - Math.exp(-dt * 8)); let shot: Shot | null = null;
     if (mode === 'trackside') { shot = this.shot ?? SHOTS.find(q => c.s >= q.from && c.s < q.to) ?? STOP; if (shot.kind === 'cockpit' && this.outside) shot = CHASE; if (shot.kind === 'cockpit' || shot.kind === 'chase') mode = shot.kind; }
-    const name = shot ? shot.kind + shot.name + shot.from + '/' + (shot.s ?? 0) : mode, fresh = name !== this.last; if (fresh) { this.last = name; V.cut = true; this.shotTime = 0; for (const q of [this.ringP, this.ringR, this.ringY]) q.set(0); } this.ringP.step(0, 6.5, .17, dt); this.ringR.step(0, 5.6, .17, dt); this.ringY.step(0, 7.3, .17, dt); this.shotTime += dt; V.shot = shot?.name ?? ''; V.inCar = null;
+    const name = shot ? shot.kind + shot.name + shot.from + '/' + (shot.s ?? 0) : mode, fresh = name !== this.last; if (fresh) { this.last = name; V.cut = true; this.shotTime = 0; } this.hit(); this.shotTime += dt; V.shot = shot?.name ?? ''; V.inCar = null;
     if (mode === 'cockpit' || mode === 'bonnet') this.onCar(c, mode, st, look, dt, fresh, k); else if (mode === 'chase') this.chase(c, st, look, dt, fresh, k); else if (mode === 'free') this.orbit(c, st, look, dt, fresh); else if (shot) this.trackside(c, shot, dt * Math.abs(rate), fresh, k, still, Math.sign(rate));
     if (fresh) this.sideNow = this.side; this.sideNow += (this.side - this.sideNow) * (1 - Math.exp(-dt * 3)); if (this.sideNow && shot && !V.inCar) nudge(V.matrix, 0, 0, 0, 0, Math.atan(this.sideNow * Math.tan(V.fov * Math.PI / 360)), 0);
     V.distance = Math.hypot(V.matrix[12] - c.x, V.matrix[13] - c.y, V.matrix[14] - c.z);
@@ -132,9 +139,9 @@ export class Cameras {
     o.set(mode === 'cockpit' ? this.hero : this.bonnet);
     // turning the head: about the neck behind the lens, not about the lens
     if (yaw || pitch) { const s = Math.sin(yaw), q = Math.cos(yaw), p0 = o[12], p1 = o[13]; for (let i = 0; i < 12; i += 4) { const x = o[i], y = o[i + 1]; o[i] = x * q + y * s; o[i + 1] = -x * s + y * q; } o[12] = p0 + .10 * s; o[13] = p1 - .10 * (1 - q); nudge(o, 0, 0, 0, pitch, 0, 0); }
-    o[12] += lx * k; o[13] += ly * k; o[14] += lz * k;
+    const [hx, hy, hz] = this.thrown; o[12] += (lx + .045 * hx) * k; o[13] += (ly + .06 * hy) * k; o[14] += (lz + .035 * hz) * k;
     // shot.py: cam_hero – the mount gives way a little and trembles, more on bumps
-    const a = .0008 + .0011 * hit, r = (.0012 + .0046 * hit) * k, g = 600 * a * k; nudge(o, .0016 * n(7, 1) * g, .0022 * n(9, 2) * g - .0009 * clamp(az, -12, 12) / 12 * k, 0, r * n(11, 3) + (this.ringP.x - ly * .45) * k, r * .8 * n(10, 4) + this.ringY.x * k, r * .8 * n(8, 5) + (this.ringR.x + tip) * k);
+    const a = .0008 + .0011 * hit, r = (.0012 + .0046 * hit) * k, g = 600 * a * k; nudge(o, .0016 * n(7, 1) * g, .0022 * n(9, 2) * g - .0009 * clamp(az, -12, 12) / 12 * k, 0, r * n(11, 3) - (.075 * hy - .03 * hz + ly * .45) * k, r * .8 * n(10, 4) + .025 * hx * k, r * .8 * n(8, 5) + (.06 * hx + tip) * k);
     mul(V.car, o, V.matrix); V.inCar = o; V.fov = (mode === 'cockpit' ? st.fov : st.fov + 4) * this.zoom;
   }
 
@@ -156,7 +163,8 @@ export class Cameras {
     const slope = (road(Math.min(c.s + 7, T.length)) - under) / (7 + flat) * (look.back ? -1 : 1), usual = -e + slope, seen = Math.atan2(c.z + over0 - pz, flat), E = -e + .066 * Math.cos(e) * turned + .8 * slope + .5 * clamp(seen - usual, -.5, .5);
     const ax = c.x + Math.sin(c.yaw) * .9 * turned, ay = c.y + Math.cos(c.yaw) * .9 * turned, A = Math.atan2(ax - px, ay - py); T.sample(Math.min(c.s + 9 + .62 * sp, T.length), P); const with_ = moves ? sst(.3, .8, Math.cos(turn(P.heading, Math.atan2(c.vx, c.vy)))) : 0, bend = turn(A, Math.atan2(P.x - px, P.y - py)), into = this.into.step(clamp(bend * .36, -.17, .17) * (1 - off) * with_, .95, 1, dt) * turned;
     const q = (f: number, n: number) => vnoise(this.time * f, n * 3.1, n) * k * (.0012 + .0028 * Math.min(Math.abs(c.az), 14) / 14) * sst(3, 25, sp), yaw = A + into; lookAt(px, py, pz, px + Math.sin(yaw) * Math.cos(E), py + Math.cos(yaw) * Math.cos(E), pz + Math.sin(E), clamp(-c.yawRate * .020, -.032, .032) * k * turned, V.matrix);
-    nudge(V.matrix, 0, 0, 0, q(7, 41) + this.ringP.x * .45 * k, q(6, 42) + this.ringY.x * .45 * k, this.ringR.x * .45 * k); V.fov = (st.fov - 7 - 2 * far + 6.5 * sst(10, 40, sp)) * this.zoom;
+    const [hx, hy, hz] = this.thrown, wx = hx * Math.cos(c.yaw) + hy * Math.sin(c.yaw), wy = hy * Math.cos(c.yaw) - hx * Math.sin(c.yaw), on = (wx * Math.sin(yaw) + wy * Math.cos(yaw)) * k, side = (wx * Math.cos(yaw) - wy * Math.sin(yaw)) * k;      // what goes on after a hit, seen by this camera
+    nudge(V.matrix, .3 * side, .12 * hz * k, -.6 * on, q(7, 41) - .032 * on + .012 * hz * k, q(6, 42) + .014 * side, .03 * side); V.fov = (st.fov - 7 - 2 * far + 6.5 * sst(10, 40, sp)) * this.zoom;
   }
   private farther = new Follow(); private into = new Follow(); private rise = new Follow(); private pushX = 0; private pushY = 0; private wasBack = false;
 
@@ -189,7 +197,7 @@ export class Cameras {
 
   private trackside(c: CarState, q: Shot, dt: number, fresh: boolean, k: number, still: boolean, way: number) {
     const V = this.view, C = V.car, u = clamp((c.s - Math.max(q.from, START)) / (Math.min(q.to, FINISH + 60) - Math.max(q.from, START)), 0, 1), e = sst(0, 1, u), on = (x: number, y: number, z: number) => { const w = this.w; w.x = C[0] * x + C[4] * y + C[8] * z + C[12]; w.y = C[1] * x + C[5] * y + C[9] * z + C[13]; w.z = C[2] * x + C[6] * y + C[10] * z + C[14]; }, n = (f: number, s: number) => vnoise(this.time * f, s * 3.7, 60 + s), T = this.track, mixN = (a: number, b: number | undefined, t: number) => b === undefined ? a : a + (b - a) * t;
-    if (q.kind === 'clamp') { const o = this.inCar; lookAt(q.x!, q.y!, q.z!, q.aim![0], q.aim![1], q.aim![2], 0, o); const h = 1 + 1.6 * Math.min(Math.abs(c.az), 16) / 16; nudge(o, .0012 * n(9, 1) * h, .0010 * n(8, 2) * h, .0022 * n(11, 3) * h, .0030 * n(12, 4) * h, .0022 * n(10, 6) * h + this.ringY.x, .0030 * n(9, 7) * h + this.ringP.x); mul(C, o, V.matrix); V.inCar = o; V.fov = q.fov; return; }
+    if (q.kind === 'clamp') { const o = this.inCar; lookAt(q.x!, q.y!, q.z!, q.aim![0], q.aim![1], q.aim![2], 0, o); const h = 1 + 1.6 * Math.min(Math.abs(c.az), 16) / 16; nudge(o, .0012 * n(9, 1) * h, .0010 * n(8, 2) * h, .0022 * n(11, 3) * h, .0030 * n(12, 4) * h, .0022 * n(10, 6) * h + .025 * this.thrown[0] * k, .0030 * n(9, 7) * h - .05 * this.thrown[1] * k); mul(C, o, V.matrix); V.inCar = o; V.fov = q.fov; return; }
     if (q.kind === 'poster') {
       // to and fro on an arc around the car, never the same way twice, so slowly that one hardly sees it move
       const t = this.shotTime, a = Math.atan2(q.x!, q.y!) + .10 * Math.sin(t * .097), r = Math.hypot(q.x!, q.y!) + .55 * Math.sin(t * .071 + 1.3), h = q.z! + .14 * Math.sin(t * .083 + .6); on(Math.sin(a) * r, Math.cos(a) * r, h); const { x, y } = this.w; T.project(x, y, c.s, this.sd); const z = Math.max(this.w.z, T.height(this.sd.s, this.sd.d) + .35);

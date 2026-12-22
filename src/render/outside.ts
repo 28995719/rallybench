@@ -1,4 +1,5 @@
 /** The car seen from outside: what it does to its surroundings. See docs/outside.md. */
+import { burning } from '../damage/parts';
 import { shader } from '../core/gpu';
 import type { Loader } from '../core/loader';
 import { HDR, VIEW_BYTES, entry, layoutOf } from './layouts';
@@ -35,11 +36,11 @@ export class Outside implements WorldPart {
   draw() { /* everything happens in passes of its own */ }
 
   prepare(i: FrameInput) {
-    const u = this.data, s = i.state, L = i.lamps, brake = (s?.brake ?? 0) > .04 ? 1 : 0; for (let k = 0; k < 4; k++) u[k] = s ? Math.min(s.wheels[k].heave, ARCH) : 0;
+    const u = this.data, s = i.state, L = i.lamps, lit = burning(i.damage), brake = (s?.brake ?? 0) > .04 ? 1 : 0; for (let k = 0; k < 4; k++) u[k] = s ? Math.min(s.wheels[k].heave, ARCH) : 0;
     // unburnt fuel goes off behind the exhaust: a flash of a tenth of a second
     if (i.cut) this.pops.length = 0; for (const e of i.events ?? []) if (e.type === 'backfire') this.pops.push({ t: i.time, size: .2 + .34 * e.strength }); this.pops = this.pops.filter(p => i.time - p.t < .13 && i.time >= p.t); this.flame = 0; for (const p of this.pops) { const a = (i.time - p.t) / .13; this.flame = Math.max(this.flame, p.size * (1 - a * a)); }
     // the car drags a cloud of fine mist behind it, thicker the faster it goes
-    const v = Math.abs(i.speed), wake = .0022 + .055 * Math.min(1, Math.max(0, (v - 5) / 22)); u[4] = 414 * .5 * ((L?.head ?? 0) + 2 * (L?.aux ?? 0)) * .0022 * .42 * i.fog; u[5] = 2.5 * (.0724 * (L?.tail ?? 0) + .393 * brake) * wake; u[6] = 1.6 * this.flame * wake; u[8] = 1.5; u[12] = TIP[0]; u[13] = TIP[1]; u[14] = TIP[2]; u[15] = this.flame;
+    const v = Math.abs(i.speed), wake = .0022 + .055 * Math.min(1, Math.max(0, (v - 5) / 22)); u[4] = 414 * .5 * ((L?.head ?? 0) * lit[0] + 2 * (L?.aux ?? 0) * lit[1]) * .0022 * .42 * i.fog; u[5] = 2.5 * (.0724 * (L?.tail ?? 0) + .393 * brake) * lit[2] * wake; u[6] = 1.6 * this.flame * wake; u[8] = 1.5; u[12] = TIP[0]; u[13] = TIP[1]; u[14] = TIP[2]; u[15] = this.flame;
     this.R.gpu.queue.writeBuffer(this.uniform, 0, u);
   }
 

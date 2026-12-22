@@ -1,5 +1,5 @@
 /** Water on the windscreen: simulation of the drops, wiper, textures and bindings for the glass shader (glass.wgsl). docs/rain.md explains the whole. */
-import { BOX, SURFACE, SURFACE_WGSL, planeOfSweep, uvOfPlane } from './surface';
+import { BOX, SURFACE, SURFACE_WGSL, inset, planeOfSweep } from './surface';
 import { Wiper } from './wiper';
 import simCode from './sim.wgsl?raw';
 import splatCode from './splat.wgsl?raw';
@@ -9,9 +9,10 @@ import behindCode from './behind.wgsl?raw';
 import glassCode from './glass.wgsl?raw';
 import dropsCode from './drops.wgsl?raw';
 import sidesCode from './sides.wgsl?raw';
+import cracksCode from '../render/wgsl/cracks.wgsl?raw';
 
 /** What the water feels in one frame. Accelerations are those of the car: speeding up, to the right, upwards, m/s², without gravity. */
-export interface RainInput { dt: number; /** 0 … 1 */ rain: number; /** forward, m/s */ speed: number; ax: number; ay: number; az: number; /** strength 0 … 1 of a puddle hit in this frame, else 0 */ splash?: number; /** −1 left … +1 right */ splashSide?: number }
+export interface RainInput { dt: number; /** 0 … 1 */ rain: number; /** forward, m/s */ speed: number; ax: number; ay: number; az: number; /** strength 0 … 1 of a puddle hit in this frame, else 0 */ splash?: number; /** −1 left … +1 right */ splashSide?: number; /** the windscreen has fallen out: the wiper finishes its stroke and stays parked, nothing runs on the glass, only the other windows go on */ bare?: boolean }
 /** Camera and light for the glass, all in car space. env: axes of the car in the space of the surroundings cube. */
 export interface GlassView { pos: ArrayLike<number>; right: ArrayLike<number>; up: ArrayLike<number>; forward: ArrayLike<number>; tanX: number; tanY: number; width: number; height: number; envX?: ArrayLike<number>; envY?: ArrayLike<number>; envZ?: ArrayLike<number>; sunDir?: ArrayLike<number>; /** irradiance of the sun at normal incidence */ sunColor?: ArrayLike<number>; /** finished matrix from car space to clip space (reversed depth, jitter); WiperView takes it instead of making its own from the camera */ clip?: ArrayLike<number>; /** distance of the near plane, m (reversed depth = near / distance); default: that of the cabin, .04 */ near?: number }
 export interface RainOptions { /** places for drops */ drops?: number; /** texels across the pane; 2688 = 0.53 mm */ width?: number }
@@ -19,10 +20,7 @@ export interface RainOptions { /** places for drops */ drops?: number; /** texel
 const DROPS = 32768, SLOTS = 8, STEP = 256, RAINFALL = 512, BIRTH = 32, CELL = 6, RIDGE = 64, HDR: GPUTextureFormat = 'rgba16float', LEVELS = 5;
 const [X0, Y0, X1, Y1] = BOX, SX = X1 - X0, SY = Y1 - Y0, TAU = Math.PI * 2;
 
-/** Distance to the edge of the pane in mm (as ws_inset in the shader). */
-function inset(x: number, y: number) { const [u, v] = uvOfPlane(x, y), P = SURFACE.pane, a = (1 - Math.abs(u)) * (P.halfWidth[0] + P.halfWidth[1] * v) * 1e3, b = Math.min(v, 1 - v) * P.height * 1e3, c = P.corner * 1e3; return a < c && b < c ? c - Math.hypot(c - a, c - b) : Math.min(a, b); }
-
-class Random { constructor(public s: number) {} next() { let t = (this.s = (this.s + 0x6D2B79F5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; } int() { return (this.next() * 4294967296) >>> 0; } gauss() { return Math.sqrt(-2 * Math.log(1 - this.next())) * Math.cos(TAU * this.next()); } poisson(l: number) { if (l <= 0) return 0; if (l > 30) return Math.max(0, Math.round(l + Math.sqrt(l) * this.gauss())); const e = Math.exp(-l); let k = 0, q = 1; do { k++; q *= this.next(); } while (q > e); return k - 1; } }
+export class Random { constructor(public s: number) {} next() { let t = (this.s = (this.s + 0x6D2B79F5) | 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; } int() { return (this.next() * 4294967296) >>> 0; } gauss() { return Math.sqrt(-2 * Math.log(1 - this.next())) * Math.cos(TAU * this.next()); } poisson(l: number) { if (l <= 0) return 0; if (l > 30) return Math.max(0, Math.round(l + Math.sqrt(l) * this.gauss())); const e = Math.exp(-l); let k = 0, q = 1; do { k++; q *= this.next(); } while (q > e); return k - 1; } }
 
 export class Rain {
   readonly wiper = new Wiper();
@@ -79,7 +77,9 @@ export class Rain {
     const g = d.createComputePipeline({ layout: 'auto', compute: { module: grime, entryPoint: 'grime' } }), e = d.createCommandEncoder(), p = e.beginComputePass(); p.setPipeline(g); p.setBindGroup(0, d.createBindGroup({ layout: g.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.grime.createView() }] })); p.dispatchWorkgroups(Math.ceil(SX / 8), Math.ceil(SY / 8)); p.end(); d.queue.submit([e.finish()]);
   }
 
-  private panes: { vb: GPUBuffer; ib: GPUBuffer; count: number } | null = null; private sidePipes = new Map<string, GPURenderPipeline>();
+  private panes: { vb: GPUBuffer; ib: GPUBuffer; count: number } | null = null; private sidePipes = new Map<string, { whole: GPURenderPipeline; broken: GPURenderPipeline; panes: GPUBindGroupLayout }>();
+  /** State of the five panes (PaneNow in render/wgsl/cracks.wgsl), as long as one of them is broken. */
+  broken: GPUBuffer | null = null; private brokenGroup: { buffer: GPUBuffer; group: GPUBindGroup } | null = null;
   private async windows(base: string) {
     const r = await fetch(base + 'rain/panes.json'); if (!r.ok) throw new Error(`${r.status} panes`); const j = await r.json() as { vertices: number[]; indices: number[] }, d = this.d, up = (a: Float32Array | Uint16Array, usage: number) => { const b = d.createBuffer({ size: (a.byteLength + 3) & ~3, usage: usage | GPUBufferUsage.COPY_DST, label: 'windows' }), pad = new Uint8Array((a.byteLength + 3) & ~3); pad.set(new Uint8Array(a.buffer)); d.queue.writeBuffer(b, 0, pad); return b; };
     this.panes = { vb: up(new Float32Array(j.vertices), GPUBufferUsage.VERTEX), ib: up(new Uint16Array(j.indices), GPUBufferUsage.INDEX), count: j.indices.length };
@@ -88,8 +88,13 @@ export class Rain {
       Uses camera and light of view() and the picture of prepare(). Replaces the baked drops of the cabin (draw "body_drops"). */
   sides(p: GPURenderPassEncoder, formats: GPUTextureFormat[] = [HDR]) {
     const g = this.drops?.group; if (!g || !this.panes) return; const key = formats.join(); let q = this.sidePipes.get(key);
-    if (!q) { const d = this.d, none = d.createBindGroupLayout({ entries: [] }), module = d.createShaderModule({ code: SURFACE_WGSL + glassCode + sidesCode, label: 'windows' }), blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }; q = d.createRenderPipeline({ label: 'drops on the windows', layout: d.createPipelineLayout({ bindGroupLayouts: [none, none, this.dropsLayout] }), vertex: { module, entryPoint: 'sides_vertex', buffers: [{ arrayStride: 36, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' }] }] }, fragment: { module, entryPoint: 'sides_fragment', targets: formats.map((format, i) => i ? { format, writeMask: 0 } : { format, blend }) }, primitive: { cullMode: 'none' }, depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' } }); this.sidePipes.set(key, q); }
-    p.setPipeline(q); p.setBindGroup(0, this.empty); p.setBindGroup(1, this.empty); p.setBindGroup(2, g); p.setVertexBuffer(0, this.panes.vb); p.setIndexBuffer(this.panes.ib, 'uint16'); p.drawIndexed(this.panes.count);
+    if (!q) {
+      const d = this.d, none = d.createBindGroupLayout({ entries: [] }), panes = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] }), module = d.createShaderModule({ code: SURFACE_WGSL + glassCode + cracksCode + sidesCode, label: 'windows' }), blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
+      const pipe = (entryPoint: string, bindGroupLayouts: GPUBindGroupLayout[]) => d.createRenderPipeline({ label: entryPoint, layout: d.createPipelineLayout({ bindGroupLayouts }), vertex: { module, entryPoint: 'sides_vertex', buffers: [{ arrayStride: 36, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x2' }, { shaderLocation: 3, offset: 32, format: 'float32' }] }] }, fragment: { module, entryPoint, targets: formats.map((format, i) => i ? { format, writeMask: 0 } : { format, blend }) }, primitive: { cullMode: 'none' }, depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater-equal' } });
+      q = { whole: pipe('sides_fragment', [none, none, this.dropsLayout]), broken: pipe('sides_broken', [none, none, this.dropsLayout, panes]), panes }; this.sidePipes.set(key, q);
+    }
+    const b = this.broken; if (b && this.brokenGroup?.buffer !== b) this.brokenGroup = { buffer: b, group: this.d.createBindGroup({ layout: q.panes, entries: [{ binding: 0, resource: { buffer: b } }] }) };
+    p.setPipeline(b ? q.broken : q.whole); p.setBindGroup(0, this.empty); p.setBindGroup(1, this.empty); p.setBindGroup(2, g); if (b) p.setBindGroup(3, this.brokenGroup!.group); p.setVertexBuffer(0, this.panes.vb); p.setIndexBuffer(this.panes.ib, 'uint16'); p.drawIndexed(this.panes.count);
   }
 
   /** Dry glass, wiper parked, the same random numbers as at the first start. */
@@ -100,7 +105,7 @@ export class Rain {
     this.rnd = new Random(seed * 7919); this.exposure = 0; this.time = 0; this.spray = 0; this.debt = 0; this.way = 0; this.wetness = 0; this.wiper.reset(); this.lastAngle = this.wiper.angle; this.turns = [-99, -99, -99, -99];
     this.streaks = []; for (let k = 0; k < 13; k++) this.streaks.push({ r: SURFACE.wiper.r0 + (SURFACE.wiper.r1 - SURFACE.wiper.r0) * (k + .5 + .8 * (this.rnd.next() - .5)) / 13, w: .26 + 1.1 * this.rnd.next() ** 2, s: .15 + 2.2 * this.rnd.next() ** 3, at: 0, next: 2 });
   }
-  private turns = [-99, -99, -99, -99]; private way = 0; private wetness = 0; private speed = 0;
+  private bare = false; private turns = [-99, -99, -99, -99]; private way = 0; private wetness = 0; private speed = 0;
 
   /** Runs the weather for some seconds at once, so that the glass is wet from the first picture on. Whoever forgets it after reset() gets it with the first update(). */
   warm(seconds: number, p: Omit<RainInput, 'dt'>) { this.fresh = false; const n = Math.ceil(seconds * 25); for (let k = 0; k < n; k++) { const e = this.d.createCommandEncoder(); this.update(e, { ...p, dt: 1 / 25, splash: 0 }, 2, undefined, k === n - 1); this.d.queue.submit([e.finish()]); } }
@@ -109,8 +114,8 @@ export class Rain {
   /** Next frame. Call once per picture, before the glass is drawn. */
   update(enc: GPUCommandEncoder, p: RainInput, forced = 0, stamps?: { sim?: GPUComputePassTimestampWrites; splat?: GPURenderPassTimestampWrites; mips?: GPUComputePassTimestampWrites }, draw = true) {
     if (this.fresh && p.rain > .01) this.warm(9, { ...p, ax: 0, ay: 0, az: 0 });
-    const d = this.d, dt = Math.min(Math.max(p.dt, 0), .1), n = dt > 0 ? forced || Math.min(Math.max(1, Math.ceil(dt * 110)), SLOTS) : 0, h = n ? dt / n : 0, f = new Float32Array(this.stepData), u = new Uint32Array(this.stepData), from = this.wiper.angle, counts: number[] = [];
-    this.wiper.mode = this.wiper.choose(p.rain); if ((p.splash ?? 0) > .05) { this.spray = Math.min(1.6, this.spray + p.splash! * 1.3); this.spraySide = p.splashSide ?? 0; if (this.wiper.mode === 'off' || this.wiper.mode === 'interval') this.wiper.flick(); }
+    const d = this.d, dt = Math.min(Math.max(p.dt, 0), .1), bare = this.bare = !!p.bare, n = dt > 0 && !bare ? forced || Math.min(Math.max(1, Math.ceil(dt * 110)), SLOTS) : 0, h = n ? dt / n : 0, f = new Float32Array(this.stepData), u = new Uint32Array(this.stepData), from = this.wiper.angle, counts: number[] = [];
+    this.wiper.mode = bare ? 'off' : this.wiper.choose(p.rain); if (bare) { this.wiper.step(dt, p.speed); this.time += dt; this.exposure += dt * Math.min(Math.max(p.rain / .65, .02), 1.6); } else if ((p.splash ?? 0) > .05) { this.spray = Math.min(1.6, this.spray + p.splash! * 1.3); this.spraySide = p.splashSide ?? 0; if (this.wiper.mode === 'off' || this.wiper.mode === 'interval') this.wiper.flick(); }
     for (let k = 0; k < n; k++) {
       const o = k * STEP / 4, a0 = this.wiper.angle, was = this.wiper.direction; this.wiper.step(h, p.speed); const a1 = this.wiper.angle, now = this.wiper.direction, turn = was && now !== was ? was : 0; if (turn || (!was && now)) { this.turns.pop(); this.turns.unshift(this.time); }
       this.time += h; const rate = Math.min(Math.max(p.rain / .65, .02), 1.6); this.exposure += h * rate;
@@ -124,7 +129,7 @@ export class Rain {
       for (let k = 0; k < n; k++) { c.setBindGroup(0, this.simGroup, [k * STEP, k * RAINFALL * BIRTH]); run('clear_grid', Math.ceil(gw * gh / 256)); run('spawn_births', 16); if (counts[k]) run('spawn_rain', Math.ceil(counts[k] / 64)); run('insert', all); run('touch', all); run('drain', all); run('move_drops', all); run('ridge', 1); } c.end();
       const r = enc.beginRenderPass({ label: 'rain field', colorAttachments: [{ view: this.field.createView(), loadOp: 'load', storeOp: 'store' }] }); r.setBindGroup(0, this.trackGroup); if (this.wiper.angle !== from) { r.setPipeline(this.splat.sector); r.draw(240); } r.setPipeline(this.splat.track); r.draw(4, this.n); r.end();
     }
-    if (!draw) return;
+    if (!draw || bare) return;
     const r = enc.beginRenderPass({ label: 'rain splat', timestampWrites: stamps?.splat, colorAttachments: [{ view: this.water.createView({ mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }); r.setBindGroup(0, this.splatGroup); r.setPipeline(this.splat.drop); r.draw(4, this.n); r.setPipeline(this.splat.micro); r.draw(4, this.micro[0] * this.micro[1]); r.setPipeline(this.splat.ridge); r.draw(4, RIDGE); r.end();
     this.levels(enc, stamps?.mips);
     if (!this.reading && this.time - this.debt > .5) { this.debt = this.time; this.reading = true; enc.copyBufferToBuffer(this.counters, 0, this.readBuf, 0, 512); d.queue.onSubmittedWorkDone().then(() => this.readBuf.mapAsync(GPUMapMode.READ)).then(() => { this.count = new Int32Array(this.readBuf.getMappedRange())[3]; this.readBuf.unmap(); this.reading = false; }).catch(() => { this.reading = false; }); }
@@ -162,7 +167,7 @@ export class Rain {
     const c = enc.beginComputePass({ label: 'behind the glass', timestampWrites: stamp }); b.groups.forEach((g, i) => { c.setPipeline(i ? this.downPipe : this.firstPipe); c.setBindGroup(0, g); c.dispatchWorkgroups(Math.ceil(b!.sizes[i][0] / 8), Math.ceil(b!.sizes[i][1] / 8)); }); c.end();
     // the light in the drops; the surroundings are those of the last bind(), so the very first picture has none
     const q = this.drops!; if (this.cube && q.cube !== this.cube) { q.cube = this.cube; q.group = d.createBindGroup({ label: 'glass drops', layout: this.dropsLayout, entries: [{ binding: 0, resource: { buffer: this.U } }, { binding: 1, resource: this.sampler }, { binding: 2, resource: this.water.createView() }, { binding: 6, resource: b.tex.createView() }, { binding: 7, resource: this.cube }] }); }
-    const r = enc.beginRenderPass({ label: 'glass drops', timestampWrites: stampDrops, colorAttachments: q.views.map(view => ({ view, loadOp: 'clear' as const, storeOp: 'store' as const, clearValue: [0, 0, 0, 0] })) }); if (q.group) { r.setPipeline(this.dropsPipe); r.setBindGroup(0, this.empty); r.setBindGroup(1, this.empty); r.setBindGroup(2, q.group); r.draw(48 * 24 * 6); } r.end();
+    const r = enc.beginRenderPass({ label: 'glass drops', timestampWrites: stampDrops, colorAttachments: q.views.map(view => ({ view, loadOp: 'clear' as const, storeOp: 'store' as const, clearValue: [0, 0, 0, 0] })) }); if (q.group && !this.bare) { r.setPipeline(this.dropsPipe); r.setBindGroup(0, this.empty); r.setBindGroup(1, this.empty); r.setBindGroup(2, q.group); r.draw(48 * 24 * 6); } r.end();
   }
   /** Bind group for @group(2). Call prepare() with the same picture first. */
   bind(world: GPUTextureView, env: GPUTextureView): GPUBindGroup {

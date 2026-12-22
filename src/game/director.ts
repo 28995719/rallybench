@@ -48,9 +48,31 @@ export class Director {
     let old = -1; for (const q of list) { const shot = this.choose(q.shot, q.a, q.b), l = this.cuts[this.cuts.length - 1]; if (l && old === q.scene && l.shot === shot) l.t1 = q.b * STEP; else this.cuts.push({ t0: old === q.scene ? q.a * STEP : begins[q.scene], t1: q.b * STEP, shot }); old = q.scene; }
     if (!this.cuts.length) this.cuts.push({ t0: 0, t1: this.end, shot: CHASE });
 
-    // ---- slow motion: the jump, and the worst three knocks against something that stands
+    // ---- slow motion: the jump, and the worst three blows. What the metal swallows within a tenth of a second is one blow; each of them gets a camera of its own
     let up = -1; for (const { t, e } of tape.events) { if (e.type === 'liftOff') up = t; if (e.type === 'land' && up >= 0) { if (t - up > .22) this.slow.push([up - .12, t + .4, .42]); up = -1; } }
-    const hits = tape.events.filter(q => q.e.type === 'hit' && q.e.strength > .5 && q.e.solid !== undefined && this.track.solids[q.e.solid].kind === 'fixed').sort((p, q) => q.e.strength - p.e.strength).slice(0, 3); for (const h of hits) if (!this.slow.some(q => h.t > q[0] - 1 && h.t < q[1] + 1)) this.slow.push([h.t - .12, h.t + .7, .35]);
+    const blows: { t: number; dv: number; solid: number }[] = []; for (const { t, e } of tape.events) { if (e.type !== 'crunch') continue; const q = blows[blows.length - 1]; if (q && t - q.t < .15) { q.dv += e.strength; q.solid = e.solid ?? q.solid; } else blows.push({ t, dv: e.strength, solid: e.solid ?? -1 }); }
+    const seen: number[] = [], marks = [...resets, ...this.holes.flat()]; for (const { t, solid } of blows.filter(q => q.dv > .35 && q.t < this.end).sort((p, q) => q.dv - p.dv)) {
+      if (seen.length > 2) break; if (seen.some(q => Math.abs(q - t) < 3)) continue; seen.push(t); this.slow.push([t - .12, t + .7, .35]);
+      const shot = this.beside(tape, t, solid); if (shot) this.between(Math.max(t - 1, this.first, ...marks.filter(r => r <= t)), Math.min(t + 2.3, this.end, ...marks.filter(r => r > t)), shot);
+    }
+  }
+
+  /** A tripod a few steps beside the place of a blow, in front of the side that is hit; null when nothing there has a free view. */
+  private beside(tape: Tape, t: number, solid: number): Shot | null {
+    const T = this.track, c = newCarState(), o = T.solids[solid], at = { s: 0, d: 0 }, i0 = Math.round(t / STEP), a = Math.max(i0 - 10, 0), b = Math.min(i0 + 22, this.x.length); tape.at(t, c); const hx = o ? (o.x + c.x) / 2 : c.x, hy = o ? (o.y + c.y) / 2 : c.y, to = o ? Math.atan2(o.x - c.x, o.y - c.y) : Math.atan2(c.vx, c.vy); let best: Shot | null = null, most = .7;
+    for (const far of [5.8, 7, 5, 8.5]) for (const by of [58, 75, 40, 95, 115, 135]) for (const side of [1, -1]) {
+      const A = to + side * by * Math.PI / 180, x = hx + Math.sin(A) * far, y = hy + Math.cos(A) * far; T.project(x, y, c.s, at); const { s, d } = at, z = T.height(s, d) + 1.35; if (s < 1 || s > T.length - 1 || Math.abs(d) > 24) continue; let seen = 0, all = 0, free = true;
+      for (let i = a; i < b && free; i++) {
+        const dx = x - this.x[i], dy = y - this.y[i], sn = Math.sin(this.yaw[i]), cs = Math.cos(this.yaw[i]); if (Math.abs(dx * cs - dy * sn) < 1.9 && Math.abs(dx * sn + dy * cs) < 3) free = false; if (i < i0 - 3 || i > i0 + 14) continue; all++; let over = !this.behind(dx, dy, i);
+        for (const k of [.3, .5, .7]) { T.project(this.x[i] + dx * k, this.y[i] + dy * k, s, at); if (T.height(at.s, at.d) > this.z[i] + .55 + (z - this.z[i] - .55) * k - .15) over = false; } if (over) seen++;
+      } if (!free || seen / all <= most) continue; const q: Shot = { name: 'crash', kind: 'stand', from: 0, to: 0, s, d, h: 1.35, fov: 40, fov2: 56, near: 6 }; if (this.blocked(q, s, a, b)) continue; most = seen / all; best = q; if (most === 1) return best;
+    } return best;
+  }
+  /** Puts a camera in between; what is left of a shot before or behind it counts from a second on. */
+  private between(a: number, b: number, shot: Shot) {
+    const own: Cut = { t0: a, t1: b, shot }, out: Cut[] = []; this.cuts.forEach((q, i) => {
+      const end = Math.min(q.t1, this.cuts[i + 1]?.t0 ?? Infinity); if (end <= own.t0 || q.t0 >= own.t1) { out.push(q); return; } if (own.t0 - q.t0 >= 1) out.push({ ...q, t1: own.t0 }); else own.t0 = Math.min(own.t0, q.t0); if (!out.includes(own)) out.push(own); if (end - own.t1 >= 1) out.push({ ...q, t0: own.t1 }); else own.t1 = Math.max(own.t1, end);
+    }); this.cuts = out;
   }
 
   /** The camera at the time t. */

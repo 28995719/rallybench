@@ -21,6 +21,7 @@ const PARTS: Part[] = [
   { name: 'props', title: 'Land', load: () => import('../render/props'), cls: 'Props', weight: 1 },
   { name: 'sun', title: 'Sun', load: () => import('../render/sun'), cls: 'Sun', weight: 2, sun: true },
   { name: 'outside', title: 'Car', load: () => import('../render/outside'), cls: 'Outside', weight: 1 },
+  { name: 'bits', title: 'Water and smoke', load: () => import('../render/bits'), cls: 'Bits', weight: 1 },
   { name: 'probes', title: 'Reflections', load: () => import('../render/probes'), cls: 'Probes', weight: 1 },
   { name: 'rain', title: 'Rain', load: () => import('../render/windscreen'), cls: 'Windscreen', weight: 1 },
   { name: 'fx', title: 'Water and smoke', load: () => import('../render/fx'), cls: 'Effects', weight: 1 },

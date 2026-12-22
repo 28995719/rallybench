@@ -15,6 +15,10 @@ From [Poly Haven](https://polyhaven.com), public domain ([CC0](https://polyhaven
 
 They were cropped, mixed, tinted and packed anew. The tarmac, the paint, the mud on the car, the cloth of the suit and everything else were computed.
 
+## Crash sounds: Freesound
+
+The crashes sound from recordings by people on [Freesound](https://freesound.org), public domain ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)): [all 64 with their authors](docs/sounds.md). Thank you! Engine, road, rain and everything else is synthesised.
+
 ## Letters
 
 * Menu, instruments and signs use **Trollvei**, a typeface that a program drew for this game (`src/ui/build/`). Licence as the other assets.

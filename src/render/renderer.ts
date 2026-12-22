@@ -4,6 +4,7 @@ import { FULLSCREEN, Timer, bufferOf, shader, target } from '../core/gpu';
 import type { Loader } from '../core/loader';
 import { Textures } from '../core/textures';
 import { cross, dot, halton, mat4, norm, type Mat4, type Vec3 } from '../core/math';
+import { burning } from '../damage/parts';
 import { DEPTH, FRAME_BYTES, HDR, VIEW_BYTES, depthState, entry, layoutOf, MOVE } from './layouts';
 import { ViewData } from './view';
 import { Scatter, type ViewOptions } from './scatter';
@@ -25,7 +26,7 @@ export interface ViewSpec { name: string; target: ViewTarget; /** null = depth o
 const SLOTS = 48;
 
 export class Renderer {
-  readonly textures: Textures; readonly timer: Timer; readonly frameLayout: GPUBindGroupLayout; readonly scatter: Scatter; private frameBuf: GPUBuffer; private viewBuf: GPUBuffer; private sunBuf: GPUBuffer; private frameData = new Float32Array(FRAME_BYTES / 4); private frameU32 = new Uint32Array(this.frameData.buffer);
+  readonly textures: Textures; readonly timer: Timer; readonly frameLayout: GPUBindGroupLayout; readonly scatter: Scatter; private frameBuf: GPUBuffer; private viewBuf: GPUBuffer; private sunBuf: GPUBuffer; private frameData = new Float32Array(FRAME_BYTES / 4); private lit: [number, number, number] = [1, 1, 1]; private frameU32 = new Uint32Array(this.frameData.buffer);
   readonly views: ViewData[] = Array.from({ length: SLOTS }, () => new ViewData()); frame = 0; private slots = 0; ambient!: Ambient; group!: GPUBindGroup; private noise: GPUTexture; private samplers: GPUSampler[]; private sunMap: GPUTexture; private sunBaked: SunBaked; readonly white: GPUTexture;
   private pass1: GPUBindGroupLayout; private taaLayout: GPUBindGroupLayout; private mbLayout: GPUBindGroupLayout; private pipes: Record<string, GPURenderPipeline> = {}; private taaBuf: GPUBuffer; private mbBuf: [GPUBuffer, GPUBuffer];
   t!: Record<'color' | 'depth' | 'fogged' | 'motion' | 'blurA' | 'world', GPUTexture> & { hist: [GPUTexture, GPUTexture] }; opt: RenderOptions = { width: 0, height: 0, scale: 1 }; rw = 0; rh = 0; reset = true; readonly main: WorldView; readonly car: CarLayer; input: FrameInput | null = null; film: FilmPost | null = null; /** the last picture before lens and film, for tests */ hdr!: GPUTexture; private blitPipe!: GPURenderPipeline; halfPipe!: GPURenderPipeline; private carPrev = mat4.create(); private groups = new Map<string, GPUBindGroup>(); private shaftBound: GPUTexture | null = null;
@@ -75,8 +76,8 @@ export class Renderer {
   /** Uniforms of the frame and of the main view. */
   prepare(i: FrameInput) {
     this.input = i; if (i.cut) this.reset = true;
-    const f = this.frameData, q = this.gpu.queue, n = this.frame++, j = n % 16 + 1, jx = halton(j, 2) - .5, jy = halton(j, 3) - .5, c = i.car;
-    f.set([...i.sunDir, i.sun, ...i.sunColor, i.sky, c[12], c[13], c[14], i.time, c[0], c[1], c[2], i.rain, c[4], c[5], c[6], 1, c[8], c[9], c[10], i.fog, ...i.road, ...i.wind, 0, i.sd[0], i.sd[1], i.speed, i.dt, i.lamps?.head ?? 0, i.lamps?.aux ?? 0, (i.state?.brake ?? 0) > .04 ? 1 : 0, i.lamps?.tail ?? 0]); this.frameU32[31] = n; q.writeBuffer(this.frameBuf, 0, f);
+    const f = this.frameData, q = this.gpu.queue, n = this.frame++, j = n % 16 + 1, jx = halton(j, 2) - .5, jy = halton(j, 3) - .5, c = i.car, lit = burning(i.damage, this.lit);
+    f.set([...i.sunDir, i.sun, ...i.sunColor, i.sky, c[12], c[13], c[14], i.time, c[0], c[1], c[2], i.rain, c[4], c[5], c[6], 1, c[8], c[9], c[10], i.fog, ...i.road, ...i.wind, 0, i.sd[0], i.sd[1], i.speed, i.dt, (i.lamps?.head ?? 0) * lit[0], (i.lamps?.aux ?? 0) * lit[1], (i.state?.brake ?? 0) > .04 ? lit[2] : 0, (i.lamps?.tail ?? 0) * lit[2]]); this.frameU32[31] = n; q.writeBuffer(this.frameBuf, 0, f);
     const v = this.main.data; for (const p of this.parts) p.prepare?.(i); v.set(i.camera, { tanX: i.tanX, tanY: i.tanY, near: i.near ?? .08 }, this.rw, this.rh, jx, jy, 0, i.lodScale); if (v.jumped) this.reset = true; this.writeView(this.main.slot);
     if (this.ambient.haze !== (i.haze ?? .8)) { this.ambient.haze = i.haze ?? .8; q.writeBuffer(this.ambient.params, 7 * 16 + 12, new Float32Array([this.ambient.haze])); }
   }

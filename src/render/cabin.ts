@@ -3,6 +3,7 @@ import { bufferOf, shader, target } from '../core/gpu';
 import { halton, mat4, transformPoint, type Mat4 } from '../core/math';
 import type { Loader } from '../core/loader';
 import { DriverBody } from './body';
+import { Hurt } from './hurt';
 import { Car, SETS, type CarView, type DrawKind } from './car';
 import { MotionBlur } from './motion_blur';
 import { DEPTH, HDR, MOVE, VIEW_BYTES, depthState, entry, layoutOf } from './layouts';
@@ -51,6 +52,8 @@ export class CarLayer {
     this.stale = true;
   }
 
+  /** What is needed to show the car damaged. Comes after everything else; without it the car stays whole. */
+  async loadDamage(loader: Loader) { const h = new Hurt(this.R.gpu, this.car, this.R.frameLayout, this.car.code); await h.load(loader, this.R.textures); this.car.hurt = h; }
   /** Light from outside: cube around the car, its 24 lobes, the cabin in its present light. */
   setLight(cube: GPUTexture, lobes: GPUBuffer, pano: GPUTexture) { this.cube = cube; this.cubeView = cube.createView({ dimension: 'cube' }); this.lobes = lobes; this.pano = pano; this.stale = true; }
   /** New picture for the display on the steering wheel. */
@@ -71,9 +74,9 @@ export class CarLayer {
       const turn = -s.steerWheel * rad; for (const n of ['hands', 'rim', 'screen_spin', 'paddle_l', 'paddle_r']) c.pose(n, 0, 0, turn);
       // gear lever, handbrake and pedals move only with the hand and the feet of the driver
       const b = this.body, h = b?.head ?? [0, 0, 0]; b?.step(s); c.pose('head', s.headPitch, s.headRoll, -s.headYaw, h[0], h[1], h[2]); c.pose('shifter', b ? b.lever : s.shifter); c.pose('handbrake', b ? b.handbrake : s.handbrake * .35); if (b) for (const k of ['gas', 'brake', 'clutch'] as const) c.pose('pedal_' + k, -PEDAL[k] * b.pedals[k]);
-      (['fl', 'fr', 'rl', 'rr'] as const).forEach((n, k) => { const w = s.wheels[k], up = Math.min(w.heave, .1); c.pose('hub_' + n, 0, 0, -w.steer, 0, 0, up); c.pose('wheel_' + n, -w.spin); c.pose('arm_' + n, 0, (k & 1 ? -1 : 1) * Math.asin(Math.max(-.4, Math.min(.4, up / .37)))); c.pose('flap_' + n, -Math.min(.55, (i.speed / 30) ** 2 * .42) - Math.sin(i.time * (31 + k * 3)) * .05 * Math.min(1, i.speed / 25)); });
+      (['fl', 'fr', 'rl', 'rr'] as const).forEach((n, k) => { const w = s.wheels[k], up = Math.min(w.heave, .1), e = i.damage?.state.bent[k], bad = e && c.hurt && e.t <= i.damage!.t ? e : null; c.pose('hub_' + n, 0, bad ? (k & 1 ? 1 : -1) * bad.camber : 0, -w.steer + (bad?.toe ?? 0), 0, bad?.back ?? 0, up); c.pose('wheel_' + n, -w.spin); c.pose('arm_' + n, 0, (k & 1 ? -1 : 1) * Math.asin(Math.max(-.4, Math.min(.4, up / .37)))); c.pose('flap_' + n, -Math.min(.55, (i.speed / 30) ** 2 * .42) - Math.sin(i.time * (31 + k * 3)) * .05 * Math.min(1, i.speed / 25)); });
     }
-    if (this.body) { c.bones.set(this.body.bones); this.rim = [this.body.grip[0] + this.body.grip[1] + this.body.grip[2] > .5 ? 'hands_rim_held' : 'hands_rim_free']; } c.upload(); const inv = mat4.invRigid(mat4.create(), i.car), eye = transformPoint(inv, [i.camera[12], i.camera[13], i.camera[14]]); this.eye[0] = eye[0]; this.eye[1] = eye[1]; this.eye[2] = eye[2];
+    if (this.body) { c.bones.set(this.body.bones); this.rim = [this.body.grip[0] + this.body.grip[1] + this.body.grip[2] > .5 ? 'hands_rim_held' : 'hands_rim_free']; } c.upload(); c.hurt?.prepare(i); const inv = mat4.invRigid(mat4.create(), i.car), eye = transformPoint(inv, [i.camera[12], i.camera[13], i.camera[14]]); this.eye[0] = eye[0]; this.eye[1] = eye[1]; this.eye[2] = eye[2];
     const z = i.camera, w = i.car, to = Math.atan2(-(z[8] * w[0] + z[9] * w[1] + z[10] * w[2]), -(z[8] * w[4] + z[9] * w[5] + z[10] * w[6])); this.yaw = to; this.hullFits = to > CarLayer.AHEAD[0] && to < CarLayer.AHEAD[1]; const F = CarLayer.FILM, up = Math.asin(Math.max(-1, Math.min(1, -(z[8] * w[8] + z[9] * w[9] + z[10] * w[10])))) - F.up; this.around = Math.abs(to - F.yaw) > F.side || up < -F.down || up > F.above || i.tanY > F.open;
     const l = [0, 1, 2].map(k => i.sunDir[0] * i.car[k * 4] + i.sunDir[1] * i.car[k * 4 + 1] + i.sunDir[2] * i.car[k * 4 + 2]), cam = mat4.lookAlong(mat4.create(), [l[0] * 6, .1 + l[1] * 6, .75 + l[2] * 6], [-l[0], -l[1], -l[2]], [0, 0, 1]), m = mat4.mul(mat4.create(), mat4.ortho(mat4.create(), -2.6, 2.6, -2.6, 2.6, 3, 9), mat4.invRigid(mat4.create(), cam));
     const f = this.data, angles = this.car.sets.get('driver')?.meta.morph?.angles, shape = (steer: number) => { let at = 0; if (angles) { const a = Math.min(Math.max(steer, angles[0]), angles[angles.length - 1]); while (at + 2 < angles.length && angles[at + 1] <= a) at++; at += (a - angles[at]) / (angles[at + 1] - angles[at]); } return at; }, at = shape(s?.steerWheel ?? 0), arm = shape(this.body?.sleeve ?? s?.steerWheel ?? 0), grip = this.body ? [...this.body.grip, 0] : [0, 0, 0, 0];
@@ -93,7 +96,7 @@ export class CarLayer {
   /** Shadow of the car on itself, before anything uses it. */
   encodeShadow(enc: GPUCommandEncoder, i: FrameInput) {
     if (i.sun <= 0 || !this.car.sets.size) return; const p = enc.beginRenderPass({ label: 'car shadow', colorAttachments: [], depthStencilAttachment: { view: this.shadow.createView(), depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' }, timestampWrites: this.R.timer.pass('car shadow') });
-    this.car.draw(p, this.R.group, [this.view.slot * VIEW_BYTES], this.groupShadow, { sets: ['cabin', 'driver', 'wheel', 'exterior'], lod: this.options.shadowLod, hero: false, kinds: ['opaque', 'lamp', 'mirror'], without: this.rim }, [], { depthOnly: true }); p.end();
+    this.car.draw(p, this.R.group, [this.view.slot * VIEW_BYTES], this.groupShadow, { sets: ['cabin', 'driver', 'wheel', 'exterior'], lod: this.options.shadowLod, hero: false, kinds: ['opaque', 'lamp', 'mirror'], without: this.rim }, [], { depthOnly: true }); this.car.hurt?.world(p, this.R.group, [this.view.slot * VIEW_BYTES], this.groupShadow, 1, [], { depthOnly: true }); p.end();
   }
   /** Which parts of the picture are window: for choosing the plants. */
   encodeMask(enc: GPUCommandEncoder, i: FrameInput) {
@@ -107,11 +110,12 @@ export class CarLayer {
     const draw = (pass: GPURenderPassEncoder, v: WorldView, sets: CarView['sets'], kinds: DrawKind[], lod: number) => this.car.draw(pass, this.R.group, [v.slot * VIEW_BYTES], this.groupBack, { sets, lod, hero: false, kinds, without: this.rim }, [HDR], { frontFace: v.frontFace });
     const seen = (v: WorldView) => !this.R.input!.cockpit && (v.target === 'main' || v.target === 'mirror') && this.car.sets.size > 0, INNER: CarView['sets'] = ['cabin', 'driver', 'wheel'];
     return { name: 'car', draw: (pass, v) => {
-      const i = this.R.input!; if (i.cockpit && v.target === 'main') { if (!this.hullVb || !this.options.hull || !this.hullFits) return; pass.setPipeline(this.hullPipe); pass.setVertexBuffer(0, this.hullVb); pass.setIndexBuffer(this.hullIb, 'uint32'); pass.drawIndexed(this.hullCount); return; }
+      const i = this.R.input!; if (v.target === 'main' || v.target === 'mirror') this.car.hurt?.world(pass, this.R.group, [v.slot * VIEW_BYTES], this.groupBack, v.target === 'mirror' ? 1 : 0, [HDR], { frontFace: v.frontFace });
+      if (i.cockpit && v.target === 'main') { if (!this.hullVb || !this.options.hull || !this.hullFits) return; pass.setPipeline(this.hullPipe); pass.setVertexBuffer(0, this.hullVb); pass.setIndexBuffer(this.hullIb, 'uint32'); pass.drawIndexed(this.hullCount); return; }
       if (!seen(v)) return; const far = Math.hypot(i.camera[12] - i.car[12], i.camera[13] - i.car[13]) > 14 || v.target === 'mirror'; draw(pass, v, ['exterior'], SOLID, far ? 1 : 0); draw(pass, v, INNER, SOLID, 1);      // through the windows the simple cabin is enough
     }, late: (pass, v) => {
-      if (!seen(v) || v.target !== 'main') return; const i = this.R.input!, lod = Math.hypot(i.camera[12] - i.car[12], i.camera[13] - i.car[13]) > 14 ? 1 : 0; this.wet?.shell(pass, [v.slot * VIEW_BYTES], this.groupBack, this.behindView, this.cubeView);
-      draw(pass, v, INNER, ['glass'], 1); draw(pass, v, ['exterior'], ['glass', 'print'], lod);                         // print: tells the motion blur that the lettering belongs to the car
+      if (!seen(v) || v.target !== 'main') return; const i = this.R.input!, lod = Math.hypot(i.camera[12] - i.car[12], i.camera[13] - i.car[13]) > 14 ? 1 : 0, shell = () => this.wet?.shell(pass, [v.slot * VIEW_BYTES], this.groupBack, this.behindView, this.cubeView), last = !!this.car.hurt?.on && !!this.wet?.inFront(this.eye); if (!last) shell();      // burst panes hide what is behind them
+      draw(pass, v, INNER, ['glass'], 1); draw(pass, v, ['exterior'], ['glass', 'print'], lod); if (last) shell();       // print: tells the motion blur that the lettering belongs to the car
     } };
   }
 

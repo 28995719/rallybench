@@ -15,6 +15,7 @@
 | [car_outside.md](car_outside.md), [outside.md](outside.md), [fx.md](fx.md) | The car from outside: its shape and materials; shade, lamps, tracks, cameras; spray, mud, smoke |
 | [film.md](film.md) | The last step of every picture: lens, exposure, halation, film curve, grain, motion blur of the cabin |
 | [audio.md](audio.md) | The synthesiser |
+| [sounds.md](sounds.md) | Whose recordings the crashes are made of |
 | [ui.md](ui.md) | Menu, instruments, letters |
 | [scores.md](scores.md) | The board of times: what is sent and kept, what is refused |
 | [hosting.md](hosting.md) | Hosts and prices, steps for the first time and for every release |

@@ -18,6 +18,10 @@ export const uvOfPlane = (x: number, y: number): [number, number] => [evalPoly(d
 /** plane → car space, m */
 export const carOfPlane = (x: number, y: number): [number, number, number] => data.pos.map(p => evalPoly(p, x / SX, y / SY)) as [number, number, number];
 export const normalOfPlane = (x: number, y: number): [number, number, number] => data.n.map(p => evalPoly(p, x / SX, y / SY)) as [number, number, number];
+/** Distance to the edge of the pane in mm (as ws_inset in the shader). */
+export function inset(x: number, y: number) { const [u, v] = uvOfPlane(x, y), P = data.pane, a = (1 - Math.abs(u)) * (P.halfWidth[0] + P.halfWidth[1] * v) * 1e3, b = Math.min(v, 1 - v) * P.height * 1e3, c = P.corner * 1e3; return a < c && b < c ? c - Math.hypot(c - a, c - b) : Math.min(a, b); }
+/** Place of a point of the glass (car space, m) in the plane, mm: found from its side and height, for the pane leans and is hardly bent. */
+export function planeOfCar(x: number, z: number): [number, number] { let a = x * 1e3, b = 0; for (let k = 0; k < 8; k++) { const p = carOfPlane(a, b); a += (x - p[0]) * 1e3; b += (z - p[2]) * 1310; } return [a, b]; }
 /** radius (mm) and angle of the wiper → plane, mm */
 export const planeOfSweep = (r: number, angle: number): [number, number] => { const p = r * Math.sin(angle), q = r * Math.cos(angle); return [evalPoly(data.unsweep[0], p / SX, q / SY), evalPoly(data.unsweep[1], p / SX, q / SY)]; };
 

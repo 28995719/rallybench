@@ -1,4 +1,5 @@
 /** What pipeline/audio/bake.py has prepared (audio.pack), unpacked for the synthesiser: responses of pipes and rooms, short sounds, spectra of noises, balance of the film. */
+import type { Clips } from './clips.ts';
 import { clamp, LOOP, noiseLoop, patterLoop, Rand, Tape } from './dsp.ts';
 
 export interface SoundMeta {
@@ -6,7 +7,7 @@ export interface SoundMeta {
   wood: { scale: number }[]; openStep: number; shake: { f: number[]; tau: number[]; a: number[] }; sampleRate: number;
 }
 export type SoundArrays = Record<string, { shape: number[]; data: Float32Array | Int16Array | Uint8Array }>;
-export interface SoundData { meta: SoundMeta; arrays: SoundArrays }
+export interface SoundData { meta: SoundMeta; arrays: SoundArrays; /** the recordings of crashes, if they are there already */ clips?: Clips }
 
 export class Kit {
   readonly meta: SoundMeta; /** factors of the film's mix */ readonly g: Record<string, number>; private arrays: SoundArrays; private loops = new Map<string, Float32Array>(); private rand = new Rand(11);

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <title>Sound of the car</title>
 <!-- The live sound without the picture.
-     ?check=offline  renders the drive of the film through the browser's audio thread, faster than real time → window.__result
+     ?check=offline  renders the drive of the film through the browser's audio thread, faster than real time → window.__result (&crash=1: with four crashes a second and all that can hang loose)
      ?check=live     plays it for some seconds, changes the camera, pauses, goes on → window.__result
      Without "check": sliders, events, the drive of the film, the game's own demonstration drive. -->
 <style>
@@ -28,7 +28,7 @@
   <div class="row" id="top"></div>
   <canvas id="spec" width="1200" height="220"></canvas>
   <p id="state">Press “Start”. Browsers allow sound only after a click.</p>
-  <div class="cols"><section><h2>Car</h2><div id="car"></div></section><section><h2>Road and weather</h2><div id="road"></div></section><section><h2>Events</h2><div class="row" id="events"></div><h2>Volume</h2><div id="volume"></div></section></div>
+  <div class="cols"><section><h2>Car</h2><div id="car"></div></section><section><h2>Road and weather</h2><div id="road"></div></section><section><h2>Crash</h2><div class="row" id="crash"></div></section><section><h2>Events</h2><div class="row" id="events"></div><h2>Volume</h2><div id="volume"></div></section></div>
 </main>
 <script type="module" src="./audio.ts"></script>
 </html>

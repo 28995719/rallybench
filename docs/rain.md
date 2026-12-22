@@ -1,6 +1,6 @@
 # Rain on the glass
 
-Water on the windscreen that moves by itself, the wiper that clears it, drops on the other windows and the rings of the drops in puddles. Everything in the air (spray, smoke, streaks) is not here, see `src/fx`.
+Water on the windscreen that moves by itself, the wiper that clears it, drops on the other windows and the rings of the drops in puddles; and what is left of the glass after a crash. Everything in the air (spray, smoke, streaks) is not here, see `src/fx`.
 
 ## Files
 
@@ -15,6 +15,10 @@ Water on the windscreen that moves by itself, the wiper that clears it, drops on
 | `src/rain/behind.wgsl`, `mips.wgsl` | blurred levels of the picture behind the glass and of the water |
 | `src/rain/wiper.ts` | when and how the wiper moves (off, interval, slow, fast), angle over time |
 | `src/rain/wiper_view.ts`, `wiper.wgsl` | draws arm and blade: `draw()` through the glass with the blur of the shutter, `solid()` from outside |
+| `src/rain/cracks.ts` | class `Web`: the cracks that a blow leaves in the windscreen |
+| `src/render/wgsl/windscreen.wgsl` | the pane in the picture, whole and cracked, from inside and outside; the cracks themselves |
+| `src/render/wgsl/cracks.wgsl` | `pane()`: what one sees at a place of a burst side or rear window. Plain functions without bindings |
+| `src/render/wgsl/panes.wgsl` | light on it for the view from outside |
 | `src/rain/rings.wgsl` | `rain_rings()`: slope of the rings in puddles, used by the road |
 | `src/rain/surface.ts`, `surface.json` | maps between the texture coordinates of the pane, its unrolled plane in millimetres, car space and the plane of the wiper |
 | `public/assets/rain/` | `glass.pack` (pane and wiper), `wiper_*.avif` (its atlas), `panes.json` (outer faces of the other windows, and the outer skin of the body around the doors) |
@@ -43,6 +47,18 @@ The light in the drops has a picture of its own; `glass_shade()` softens it with
 Drops on the side windows stay inside of the free openings: `SIDE_EDGES` in `sides.wgsl`, straight lines fitted to rubber and frames, on the pane in millimetres. Next to dark wood they are never much brighter than the wood. The same draw closes the gaps between door frame, pillar and roof with the outer skin of the body, dark (pane 9 of `panes.json`): the cabin is drawn without the outside of the car, and one would see the world through them.
 
 Glints on the wiper are limited to about twice the sky, else the blur of the shutter draws each of them out to a bright line.
+
+## Broken glass
+
+The windscreen is laminated and gives way in three steps. The damage model adds up what every blow does to it (`torn` in `model.ts`): first up to four single stars, then the whole pane is one net of cracks, some seconds later it falls out; after a very hard blow, or when the frame at the roof folds by more than 3 cm, at once.
+
+Every star of the damage state becomes a web once, when it is new (`Web.add()` and `tiles()`, 4 to 6 ms on the processor): a crushed middle of 2 to 4 cm, 16 to 24 rays of 10 to 40 cm that sway, fork and end where they meet another crack, short hairs and a few rings close to the middle, some long cracks on their own, after the hardest blows up to the edge. Everything follows from the numbers of the star, so a replay gets the same web again. A crack is a thin upright sheet inside of the glass: `crack_fragment` draws one strip per piece over the finished pane, bends the view into the glass, mirrors it in the sheet and lets it out again. The sheet leans and twists along the way, that makes the same crack bright here and dark there, instead of a white line. Close to the middle the pieces of glass between the cracks turn the picture a little aside (`tiles()`, 1 mm per texel). Per picture only one number per star changes, how far its cracks have run by now (60 to 120 ms in all).
+
+The crazed pane is a net of pieces that grow with the distance from the blow (`net()` in `windscreen.wgsl`), it hangs inwards a little there. When it falls, piece after piece goes from the blow to the edges; crumbs stay in the seal, on the dashboard and in the gutter in front of the glass (`crumb_vertex`, each falls once in the time that it takes). From the seat the picture without glass is then passed on as it is, the drops are not simulated any more and the wiper parks (`RainInput.bare`). All of it follows from the seconds since the pane was crazed and since it fell out. The glass goes with its frame: `Windscreen.bend()` works out the dents at 91 places of the pane, with the limits of the metal beside it (`cage()` in `pipeline/car/hurt.py`); whoever changes those changes both.
+
+Side windows and rear window are tempered: they burst into cubes of 5 to 8 mm, stay in their frame as a dull green mosaic and fall out but for some crumbs in the seal. `pane()` answers for a single place: is anything left there, how much does it hide, how bright is it. It needs the place in car space before the crash and `PaneNow` (place of the blow, seconds since it burst and since it fell out, a seed), nothing from the pictures before, so time may run in any direction. Every cube has its own brightness; where the view enters through one cube and leaves through another, a broken side lies in between and is lighter. Cubes smaller than a pixel melt into one calm colour, they would only flicker. The crumbs follow `PANE_EDGES`, the outlines as they are seen from outside. From inside `sides_broken` in `sides.wgsl` draws the panes, from outside the damaged car (`car_hurt.wgsl`) through `pane_light()`. A burst pane hides what is behind it, so the panes are drawn from the farthest to the nearest.
+
+As long as the glass is whole the old pipelines run. Those for broken glass are compiled while the game loads and used in every other one of the first pictures behind the loading screen (`Windscreen.trial`).
 
 ## Assets
 

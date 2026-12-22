@@ -1,7 +1,7 @@
-/** Everything that is not the engine: tyres on the wet road, water, stones, suspension, loose trim, wind, rain, wiper, impacts. The formulas are those of sound_road.py of the film, but the car is driven live.
+/** Everything that is not the engine: tyres on the wet road, water, stones, suspension, loose trim, wind, rain, wiper, scrapes (blows: crash.ts). The formulas are those of sound_road.py of the film, but the car is driven live.
  *  Every source goes to places in the cabin, or to places on the car for a listener outside, or (for the 80 ms of a camera change) to both. */
 import { Biquad, BLOCK, design, Partials, Rand, type Sampler, Slow, type SoundSet, SR, Tape, Voice } from './dsp.ts';
-import { C, EV } from './controls.ts';
+import { C, EV, MADE } from './controls.ts';
 import type { Kit } from './kit.ts';
 
 /** Places. Up to `windR` in the cabin, then on the car as seen from outside, then the wood around a listener outside. */
@@ -9,7 +9,7 @@ export const BUS = { clatter: 0, bang: 1, fl: 2, fr: 3, rl: 4, rr: 5, floor: 6, 
 
 const DT = BLOCK / SR, TREAD = 38 / (2 * Math.PI * .325), LATE = 330;
 /** Loudness of what the film did not have; everything else comes from the film's mix. */
-export const OWN: Record<'mud' | 'grass' | 'scrape' | 'hit' | 'snap' | 'shift' | 'lever' | 'clod' | 'wind', number> = { mud: .030, grass: .024, scrape: .10, hit: .40, snap: .20, shift: .18, lever: .17, clod: .45, wind: .30 };
+export const OWN: Record<'mud' | 'grass' | 'scrape' | 'shift' | 'lever' | 'clod' | 'wind', number> = { mud: .030, grass: .024, scrape: .10, shift: .18, lever: .17, clod: .45, wind: .30 };
 
 /** Low pass of first or second order for curves that move once per block. */
 const curve = (f: number, order: 1 | 2) => { const k = Math.tan(Math.PI * f * DT), q = Math.SQRT2, d = 1 / (1 + q * k + k * k); return new Biquad(order === 1 ? [k / (1 + k), k / (1 + k), 0, (k - 1) / (1 + k), 0] : [k * k * d, 2 * k * k * d, k * k * d, 2 * (k * k - 1) * d, (1 - q * k + k * k) * d]); };
@@ -63,11 +63,7 @@ export class Road {
     else if (type === EV.knock || type === EV.bang) { const e = Math.pow(type === EV.bang ? .3 + 2.7 * s : s, 1.15); this.play('knock', BUS.floor, e * G.knock, BUS.body, e * G.oKnock); }
     else if (type === EV.rattle) this.rattle(s);
     else if (type === EV.land) { const e = Math.min(.35 + .9 * s, 1.3); this.play('land', BUS.floor, e * G.land, BUS.body, e * G.oLand); this.rattle(.6 + s, .03); }
-    else if (type === EV.hit) {
-      // light things break with a crack, everything else folds sheet metal
-      const w = side < 0 ? BUS.fl : side > 0 ? BUS.fr : BUS.floor; const e = (.05 + s) * OWN.hit; this.play('hit', w, e, BUS.body, e * 1.4); if (s < .55) { const e = (.25 + s) * OWN.snap; this.play('snap', w, e, BUS.body, e * 1.2); } this.rattle(.7 + s, .02);
-    }
-    else if (type === EV.scrape) { this.rasp = Math.max(this.rasp, .25 + s); this.raspSide = side; }
+    else if (type === EV.scrape) { this.rasp = Math.max(this.rasp, (.25 + s) * (wheel === MADE.stone || wheel === MADE.road || wheel === MADE.metal ? 1.2 : wheel === MADE.earth || wheel === MADE.soft ? .4 : .5)); this.raspSide = side; }
     else if (type === EV.shiftUp || type === EV.shiftDown) this.play('shift', BUS.box, OWN.shift * r.range(.85, 1.15), BUS.body, OWN.shift * .15, (type === EV.shiftUp ? .022 : .070) * SR);
     else if (type === EV.lever) this.play('lever', BUS.box, OWN.lever * s, BUS.body, 0);
     else if (type === EV.flip) this.play('flip', BUS.glass, s * r.range(.85, 1.1) * G.tick, BUS.body, 0);

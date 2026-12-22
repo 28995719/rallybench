@@ -65,11 +65,15 @@ export interface CarState {
   shifter: number;
 }
 
-export type CarEventType = 'shiftUp' | 'shiftDown' | 'splash' | 'bang' | 'land' | 'hit' | 'scrape' | 'backfire' | 'liftOff';
+export type CarEventType = 'shiftUp' | 'shiftDown' | 'splash' | 'bang' | 'land' | 'hit' | 'scrape' | 'backfire' | 'liftOff'
+  /** the damage (src/damage): metal gives way, glass breaks, a part gets loose or comes off */ | 'crunch' | 'shatter' | 'torn';
 export interface CarEvent {
   type: CarEventType; t: number; /** 0 … 1 */ strength: number; /** −1 left … +1 right */ side: number; /** wheel index or −1 */ wheel: number;
   /** 'hit' and 'scrape': what was hit, index in the solids of track.pack (the same as in Game.broken); missing when it was the ground */
   solid?: number;
+  /** 'shatter' and 'torn': which part, number in PARTS of src/damage/types.ts */
+  part?: number;
+  /** 'crunch': the roof or a pillar gives way */ top?: boolean;
   /** only 'hit': velocity of the car just before, world, m/s */
   vx?: number; vy?: number; vz?: number;
 }

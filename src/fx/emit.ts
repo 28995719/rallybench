@@ -7,8 +7,8 @@ import { CAR } from '../physics/params';
 import { surfacePoint, Track } from '../world/track';
 
 export const TICK = 1 / 240, JOB = 24, DROP_JOBS = 640, PUFF_JOBS = 320;
-/** What a job makes. 1 – 5 drops: off the tread, beside the tyre, out of puddles, beside the bonnet, in front of a sliding wheel. 6 – 8 solid bits. From 10 on mist: behind the wheels, off the sheets, off the water beside the bonnet, tyre steam, impact, exhaust, dark puff. */
-export const KIND = { tread: 1, side: 2, sheet: 3, bow: 4, plough: 5, mud: 6, wood: 7, leaf: 8, mist: 10, skin: 11, front: 12, steam: 13, dust: 14, haze: 15, soot: 16 } as const;
+/** What a job makes. 1 – 5 drops: off the tread, beside the tyre, out of puddles, beside the bonnet, in front of a sliding wheel. 6 and 8 solid bits: dirt, leaves. From 10 on mist: behind the wheels, off the sheets, off the water beside the bonnet, tyre steam, exhaust, dark puff. */
+export const KIND = { tread: 1, side: 2, sheet: 3, bow: 4, plough: 5, mud: 6, leaf: 8, mist: 10, skin: 11, front: 12, steam: 13, haze: 15, soot: 16 } as const;
 /** The wheels every 1/120 s, for the sheets: a ring of 256 moments with 4 wheels each, then the wheels right now. */
 export const MOMENTS = 256, SLOT = 16, SLOTS = MOMENTS * 4 + 4, STRIPS = 2048; const SKIN_LIFE = .85;
 
@@ -18,7 +18,7 @@ const hash = (a: number, b: number) => { let x = Math.imul(a ^ Math.imul(b, 0x9E
 const W = 17, CARV = 4 * W, TIP = CARV + 3, SNAP = TIP + 9;
 /** mouth of the exhaust, middle of the rear bumper (car space) */
 const MOUTH = [.4125, -1.99, .33], TAIL = [0, -1.75, .1];
-interface Aim { fx?: number; fy?: number; v?: number; hx?: number; hy?: number; spin?: number; water?: number; rear?: number; p?: number[] }
+interface Aim { fx?: number; fy?: number; v?: number; hx?: number; hy?: number; spin?: number; water?: number; p?: number[] }
 
 /** How much of everything, 1 = as chosen below. The film shows about a third of the water that such a car moves; the game shows more of it. */
 export const AMOUNT = { tread: 3, side: 3, sheet: .9, bow: 5, mist: .85, veil: .45, skin: .30, skinMist: 4.2, frontMist: 2.2, plough: 1.6, steam: 1, haze: 2.6, soot: 1 };
@@ -52,7 +52,6 @@ export class Emitter {
     if (t === this.last) return; this.look(i, this.b); const a = this.a, b = this.b, span = t - this.last; if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 25) { this.fresh = true; a.set(b); this.last = t; this.dry(t); return; }
     this.film = .55 + .45 * clamp(i.rain * 1.6); const k1 = Math.floor(t / TICK), k0 = Math.floor(this.last / TICK);
     for (let k = k0 + 1; k <= k1; k++) { const e = (k * TICK - this.last) / span, e0 = e - TICK / span; for (let w = 0; w < 4; w++) { if (k > k1 - 24) this.wheel(k, w, Math.max(e0, 0), e, a, b); if (!(k & 1)) this.slot((k / 2 % MOMENTS) * 4 + w, w, k * TICK, e, a, b); } if (!(k & 1)) this.moment = k / 2; if (k > k1 - 24) this.car(k, i, Math.max(e0, 0), e, a, b); this.veil += (this.haze - this.veil) * TICK / .22; this.haze = 0; }
-    this.happened(i, k1, a, b);
     this.fresh1 = this.moment; for (let w = 0; w < 4; w++) this.slot(MOMENTS * 4 + w, w, t, 1, a, b); this.sheets(t); this.last = t; this.a = b; this.b = a;
   }
 
@@ -105,19 +104,11 @@ export class Emitter {
     if (v > 9) { const tail = [3, 4, 5].map(n => at(TIP + n, e0)).concat([3, 4, 5].map(n => at(TIP + n, e1))); this.job(KIND.leaf, k, 4, .01 * TICK, 11 * clamp((v - 9) / 14) * TICK, e0, e1, a, b, { p: tail, fx: dx, fy: dy, v }); }
   }
 
-  /** Posts that break, bushes, rocks: splinters and a cloud where the car meets them. */
-  private happened(i: FrameInput, k: number, a: Float64Array, b: Float64Array) {
-    const c = i.state!; for (const e of i.events ?? []) {
-      if (e.type !== 'hit' || e.strength < .04) continue; const vx = e.vx ?? c.vx, vy = e.vy ?? c.vy, v = Math.hypot(vx, vy), S = e.solid === undefined ? null : Track.last?.solids[e.solid], fx = Math.sin(c.yaw), fy = Math.cos(c.yaw), x = S ? S.x : c.x + fx * 1.9 + fy * e.side * .7, y = S ? S.y : c.y + fy * 1.9 - fx * e.side * .7, z = c.z + .1, p = [x, y, z, x, y, z], hard = Math.min(1, .25 + e.strength), aim = { p, fx: v > .5 ? vx / v : fx, fy: v > .5 ? vy / v : fy, v, rear: S ? Math.min(S.top - c.z, 1.4) : .5, hx: v > .5 ? vx / v : fx, hy: v > .5 ? vy / v : fy };
-      this.job(KIND.wood, k, 5, .01, 90 * hard * (S?.kind === 'fixed' ? .5 : 1), 0, 1, a, b, aim); this.job(KIND.dust, k, 5, 1.6 * hard, 34 * hard, 0, 1, a, b, { ...aim, v: v * .4 });
-    }
-  }
-
   private job(kind: number, k: number, w: number, area: number, want: number, e0: number, e1: number, a: Float64Array, b: Float64Array, aim?: Aim) {
     const wheel = w < 4, mist = kind >= 10, seed = hash(k * 4 + w, kind), n = Math.floor(want * this.room + seed / 4294967296); if (n < 1 || (mist ? this.puffJobs >= PUFF_JOBS : this.dropJobs >= DROP_JOBS)) return;
     const f = this.f, o = (mist ? DROP_JOBS + this.puffJobs++ : this.dropJobs++) * JOB, at = (wheel ? w : 0) * W, g = (n: number, e: number) => a[at + n] + (b[at + n] - a[at + n]) * e;
     f[o] = g(0, e0); f[o + 1] = g(1, e0); f[o + 2] = g(2, e0); f[o + 3] = (k - 1) * TICK; f[o + 4] = g(0, e1); f[o + 5] = g(1, e1); f[o + 6] = g(2, e1); f[o + 7] = k * TICK;
     const fx = g(3, e1), fy = g(4, e1), l = 1 / (Math.hypot(fx, fy) || 1); f[o + 8] = fx * l; f[o + 9] = fy * l; f[o + 10] = g(5, e1); f[o + 11] = w & 1 ? 1 : -1; f[o + 12] = g(11, e1); f[o + 13] = g(12, e1); f[o + 14] = g(7, e1); f[o + 15] = area / Math.max(want * this.room, .25);
-    f[o + 16] = aim?.hx ?? g(13, e1); f[o + 17] = aim?.hy ?? g(14, e1); f[o + 18] = aim?.spin ?? g(6, e1); if (aim) { if (aim.p) for (let n = 0; n < 3; n++) { f[o + n] = aim.p[n]; f[o + 4 + n] = aim.p[3 + n]; } if (aim.fx !== undefined) { f[o + 8] = aim.fx; f[o + 9] = aim.fy!; } if (aim.v !== undefined) f[o + 10] = aim.v; if (aim.water !== undefined) f[o + 14] = aim.water; } f[o + 19] = aim?.rear ?? (w > 1 ? 1 : 0); this.u[o + 20] = seed; this.u[o + 21] = mist ? this.puffs : this.drops; this.u[o + 22] = n; this.u[o + 23] = kind; if (mist) this.puffs += n; else this.drops += n;
+    f[o + 16] = aim?.hx ?? g(13, e1); f[o + 17] = aim?.hy ?? g(14, e1); f[o + 18] = aim?.spin ?? g(6, e1); if (aim) { if (aim.p) for (let n = 0; n < 3; n++) { f[o + n] = aim.p[n]; f[o + 4 + n] = aim.p[3 + n]; } if (aim.fx !== undefined) { f[o + 8] = aim.fx; f[o + 9] = aim.fy!; } if (aim.v !== undefined) f[o + 10] = aim.v; if (aim.water !== undefined) f[o + 14] = aim.water; } f[o + 19] = w > 1 ? 1 : 0; this.u[o + 20] = seed; this.u[o + 21] = mist ? this.puffs : this.drops; this.u[o + 22] = n; this.u[o + 23] = kind; if (mist) this.puffs += n; else this.drops += n;
   }
 }

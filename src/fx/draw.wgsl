@@ -15,14 +15,14 @@ fn solid_at(uv: vec2f) -> f32 {
 }
 
 // ---------------------------------------------------------------- mist
-struct BlobOut { @builtin(position) pos: vec4f, @location(0) at: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) z: vec2f, @location(3) @interpolate(flat) seed: vec2f }
+struct BlobOut { @builtin(position) pos: vec4f, @location(0) at: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) z: vec2f, @location(3) @interpolate(flat) seed: vec3f }
 @vertex fn blob_vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> BlobOut {
-  let b = blobs[k]; let q = (vec2f(f32(i & 1u), f32(i >> 1u)) * 2 - 1) * 2.6; var o: BlobOut; let hs = X.mist.xy * .5; let e = normalize(b.b.xy * hs + vec2f(1e-6, 0)); o.pos = vec4f(b.a.xy + b.b.xy * q.x + vec2f(-e.y, e.x) * (b.b.z * q.y) / hs, .5, 1); o.at = q; o.c = b.c; o.z = b.a.zw; o.seed = fract(b.b.w * vec2f(1, 7.31)); return o;
+  let b = blobs[k]; let q = (vec2f(f32(i & 1u), f32(i >> 1u)) * 2 - 1) * 2.6; var o: BlobOut; let hs = X.mist.xy * .5; let e = normalize(b.b.xy * hs + vec2f(1e-6, 0)); o.pos = vec4f(b.a.xy + b.b.xy * q.x + vec2f(-e.y, e.x) * (b.b.z * q.y) / hs, .5, 1); o.at = q; o.c = b.c; o.z = b.a.zw; o.seed = vec3f(fract(b.b.w * vec2f(1, 7.31)), floor(b.b.w)); return o;
 }
 struct BlobSum { @location(0) light: vec4f, @location(1) way: vec4f }
 @fragment fn blob_fragment(i: BlobOut) -> BlobSum { var g = exp(-.5 * dot(i.at, i.at)) - .034; if (g <= 0) { discard; }
   // torn outline, so that no parcel can be seen as a ball
-  let n = textureSampleLevel(pattern, wrap, i.at * .060 + i.seed, 5).yz * .6 + textureSampleLevel(pattern, wrap, i.at * .17 + i.seed.yx, 4).yz * .4; g *= sat((n.x - .30) * 2.4 + (n.y - .24) * 1.6) * 1.5; let t = i.c.w * g; var o: BlobSum; o.light = vec4f(i.c.rgb * t, t); o.way = vec4f(i.z.x * t, (i.z.x * i.z.x + i.z.y * i.z.y) * t, 0, 0); return o; }
+  let n = textureSampleLevel(pattern, wrap, i.at * .060 + i.seed.xy, 5).yz * .6 + textureSampleLevel(pattern, wrap, i.at * .17 + i.seed.yx, 4).yz * .4; g *= mix(sat((n.x - .30) * 2.4 + (n.y - .24) * 1.6) * 1.5, .8, i.seed.z * .4); let t = i.c.w * g; var o: BlobSum; o.light = vec4f(i.c.rgb * t, t); o.way = vec4f(i.z.x * t, (i.z.x * i.z.x + i.z.y * i.z.y) * t, 0, 0); return o; }
 
 struct FsOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
 @vertex fn over_vertex(@builtin(vertex_index) i: u32) -> FsOut { let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); var o: FsOut; o.pos = vec4f(p.x * 2 - 1, 1 - p.y * 2, 0, 1); o.uv = p; return o; }

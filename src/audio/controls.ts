@@ -1,5 +1,6 @@
 /** From the state of the car to what the synthesiser listens to. Runs in the page, once per picture: the result is one row of numbers and a list of events for the audio thread. No Web Audio in here. */
 import type { CameraMode, CarEvent, CarState, Weather } from '../types.ts';
+import { ID, type DamageNow, type PartName } from '../damage/types.ts';
 import { clamp, clip01 } from './dsp.ts';
 
 /** Where the ears are. The first four fields are enough. With the camera matrix every source is heard from its own place on the car. */
@@ -28,14 +29,22 @@ export const C = {
   /** four wheels each: water thrown against the floor, wet road, loose dirt, soft ground, load (1 = standing car), contact, trembling of the load */
   pool: 28, wet: 32, dirt: 36, soft: 40, load: 44, touch: 48, shake: 52,
   /** speed of the pictures: 1, less in slow motion */ rate: 56,
-  size: 57,
+  /** what is broken, 0 … 1: loose bonnet; a part that drags over the road, and on which side; holes for the wind left and right (rear window and windscreen: both); cracks in the windscreen (2 = it is out); steam from the radiator */
+  flap: 57, drag: 58, dragSide: 59, holeL: 60, holeR: 61, cracks: 62, steam: 63,
+  size: 64,
 } as const;
 /** Columns that jump instead of sliding from one row to the next. */
 export const STEPS: readonly number[] = [C.gear, C.limiter, C.cut, C.shot, C.jump, C.inside, C.still, C.wiperUp];
 
-/** Events for the synthesiser, four numbers each: type, strength, side, wheel. */
-export const EV = { shiftUp: 0, shiftDown: 1, splash: 2, bang: 3, land: 4, hit: 5, scrape: 6, backfire: 7, liftOff: 8, lever: 9, knock: 10, rattle: 11, flip: 12, beep: 20 } as const;
+/** Events for the synthesiser, four numbers each: type, strength, side, wheel. Instead of the wheel a blow (hit, scrape, crunch) has what was hit (MADE), glass and torn parts have the number of the part. */
+export const EV = { shiftUp: 0, shiftDown: 1, splash: 2, bang: 3, land: 4, hit: 5, scrape: 6, backfire: 7, liftOff: 8, lever: 9, knock: 10, rattle: 11, flip: 12, crunch: 13, shatter: 14, torn: 15, beep: 20 } as const;
 export const BEEPS = { count: 0, go: 1, split: 2, finish: 3 } as const;
+/** What the car runs into. tree = wood that sheds its rain, thin = wood that breaks away, soft = twigs, leaves and tape. */
+export const MADE = { earth: 0, wood: 1, stone: 2, metal: 3, thin: 4, tree: 5, soft: 6, road: 7 } as const; /** added to it: the roof or a pillar has been hit */ export const ROOF = 16;
+const MADE_OF: Record<string, number> = { stump: MADE.wood, log: MADE.wood, stack: MADE.wood, boulder: MADE.stone, culvert: MADE.stone, sign: MADE.metal, post: MADE.thin, pole: MADE.thin, fence: MADE.thin, board: MADE.thin, bush: MADE.soft, tape: MADE.soft };
+
+/** What a blow lands on. Without a solid it is the ground: tarmac up to 3 m from the middle of the road, soil beside it (a car on its roof has no wheel that could tell). */
+const madeOf = (e: CarEvent, d: number, solids: ArrayLike<{ type: string }> | null) => e.solid === undefined ? (Math.abs(d) < 3 ? MADE.road : MADE.earth) : MADE_OF[solids?.[e.solid]?.type ?? ''] ?? MADE.tree;
 
 /** Load of a wheel at rest, N; half track and axles, m; sweep of the wiper, rad, and its highest speed, rad/s. */
 const STATIC = 1090 * 9.81 / 4, HALF = .78, AXLE = 1.23, SWEEP = 2.4664, FASTEST = 1.272 * SWEEP / .54;
@@ -47,6 +56,7 @@ export class Controls {
   readonly row = new Float32Array(C.size); /** four numbers per event */ readonly events: number[] = [];
   /** how open the wood is along the stage, one value every `openStep` metres; repair patches of the road, one bit per 25 × 12.5 cm */
   open: Float32Array | null = null; openStep = 10; patch: Uint8Array | null = null;
+  /** the things beside the road, for `solid` of the events */ solids: ArrayLike<{ type: string }> | null = null;
   volumes = [.8, 1, 1];
   /** speed of the pictures, from the clock of the car: 1, less in the slow motion of a replay */ rate = 1; /** a replay is held or winds: nothing to be heard */ still = false; private odd = 0; private slow = 0; private ran = false;
   private x = 0; private y = 0; private z = 0; private mode = ''; private s = 0; private d = 0; private t = 0; private cx = 0; private cy = 0; private hand = 0; private phase = 0; private own = 0; private first = true; private shot = 0; private jump = 0; private bend = 0; private pass = 0; private up = true; private az = 0; private rat = [0, 0]; private mx = 0; private my = 0;
@@ -62,7 +72,7 @@ export class Controls {
     this.slow = plays && q < .97 && dt < .09 ? this.slow + 1 : 0; const want = this.slow > 2 ? Math.max(q, .25) : 1; this.rate += (want - this.rate) * (1 - Math.exp(-dt / .04)); if (want === 1 && this.rate > .99) this.rate = 1; return dt * this.rate;
   }
 
-  update(car: CarState, events: readonly CarEvent[], weather: Weather, view: AudioView, dt: number) {
+  update(car: CarState, events: readonly CarEvent[], weather: Weather, view: AudioView, dt: number, damage: DamageNow | null = null) {
     const r = this.row, ev = this.events, v = Math.hypot(car.vx, car.vy) || Math.abs(car.speed); const wound = this.still; dt = this.pace(car.t, clamp(dt, 1e-3, .25)); dt = clamp(dt, 5e-4, .1); r[C.rate] = this.rate;
     // a car that is suddenly somewhere else was put there: no sound of the way
     const jumped = this.first || (wound && !this.still) || car.t < this.t - 1e-6 || Math.hypot(car.x - this.cx, car.y - this.cy) > v * dt * 6 + 3; if (jumped) { this.jump = (this.jump + 1) & 1023; this.rough.fill(0); for (let i = 0; i < 4; i++) this.before[i] = this.last[i] = this.low[i] = clamp(car.wheels[i].load / STATIC, 0, 8); this.az = car.az; this.touch.fill(1); this.quiet.fill(.1); }
@@ -74,10 +84,21 @@ export class Controls {
     const jolt = Math.max(Math.abs(car.az) / 7, Math.abs(car.az - this.az) / dt / 200); if (this.rat[0] > .62 && this.rat[0] >= this.rat[1] && this.rat[0] > jolt) ev.push(EV.rattle, Math.min(this.rat[0], 2.2), 0, -1); this.rat[1] = this.rat[0]; this.rat[0] = jumped ? 0 : jolt; this.az = car.az; r[C.jolt] = clamp(car.az, -12, 14);
     r[C.rain] = clip01(weather.rain); this.wiper(view.wiperPhase ?? (weather as Weather & { wiperPhase?: number }).wiperPhase, weather.rain, dt);
     if (this.open) { const q = clamp(car.s / this.openStep, 0, this.open.length - 1.001), i = q | 0; r[C.open] = this.open[i] + (this.open[i + 1] - this.open[i]) * (q - i); } else r[C.open] = .3;
-    this.listener(car, view, dt); r[C.master] = this.volumes[0]; r[C.engine] = this.volumes[1]; r[C.effects] = this.volumes[2];
-    for (const e of events) { const k = EV[e.type]; if (k === undefined) continue; if (e.type === 'bang' && e.wheel >= 0) this.quiet[e.wheel] = .07; ev.push(k, clamp(e.strength, 0, 2), clamp(e.side, -1, 1), e.wheel); }
+    this.broken(damage); this.listener(car, view, dt); r[C.master] = this.volumes[0]; r[C.engine] = this.volumes[1]; r[C.effects] = this.volumes[2];
+    for (const e of events) { const k = EV[e.type]; if (k === undefined) continue; if (e.type === 'bang' && e.wheel >= 0) this.quiet[e.wheel] = .07; const blow = k === EV.hit || k === EV.scrape || k === EV.crunch; ev.push(k, clamp(k === EV.crunch && e.strength >= 1 ? this.lost(e.t, damage) : e.strength, 0, 2), clamp(e.side, -1, 1), blow ? madeOf(e, car.d, this.solids) + (e.top ? ROOF : 0) : e.part ?? e.wheel); }
     if (car.handbrake > .3 && this.hand <= .3) ev.push(EV.lever, .7, 0, -1); this.hand = car.handbrake; this.t = car.t; this.cx = car.x; this.cy = car.y; this.s = car.s; this.d = car.d; this.first = false;
   }
+
+  /** What stays broken and is heard for the rest of the drive. */
+  private broken(now: DamageNow | null) {
+    const r = this.row; r.fill(0, C.flap, C.size); if (!now) return; const { fate, stars, steam, leak } = now.state, t = now.t, hangs = (n: PartName) => (t >= fate[ID[n]].loose && t < fate[ID[n]].gone ? 1 : 0), gone = (n: PartName) => (t >= fate[ID[n]].gone ? 1 : 0);
+    r[C.flap] = hangs('bonnet') * (.6 + .4 * fate[ID.bonnet].force); const l = .6 * hangs('skirtL'), q = .6 * hangs('skirtR'), f = hangs('bumperF'), b = .8 * hangs('bumperR'), all = f + b + l + q; r[C.drag] = Math.min(all, 1.4); r[C.dragSide] = all ? clamp((f * fate[ID.bumperF].side * .7 + b * fate[ID.bumperR].side * .7 + q - l) / all, -1, 1) : 0;
+    const rear = .5 * gone('rear') + .8 * gone('windscreen'); r[C.holeL] = Math.min(gone('doorL') + .4 * gone('quarterL') + rear, 1.4); r[C.holeR] = Math.min(gone('doorR') + .4 * gone('quarterR') + rear, 1.4); if (gone('windscreen')) r[C.cracks] = 2; else for (const s of stars) if (s.t <= t) r[C.cracks] += .25;
+    // the pressure falls: loud for some seconds, a whisper for the next minutes
+    if (t >= steam) { const age = t - steam; r[C.steam] = leak * Math.min(1, age / .4) * (.35 * Math.exp(-age / 6) + .5 * Math.exp(-age / 35) + .15 * Math.exp(-age / 150)); }
+  }
+  /** The event ends at 1 = 16 m/s; how much harder it was is written beside it. */
+  private lost(t: number, now: DamageNow | null) { let f = 16; if (now) for (const b of now.state.bursts) if (b.t === t && b.kind === 'touch') f = Math.max(f, b.force); return f / 16; }
 
   /** What the four tyres roll over, how they slip, and the knocks that their springs pass on. */
   private wheels(car: CarState, v: number, dt: number, jumped: boolean) {

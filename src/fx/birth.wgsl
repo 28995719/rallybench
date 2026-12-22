@@ -31,9 +31,6 @@ fn slot_at(J: Job, t: f32, c: vec3f) -> Slot { return Slot(c, t, J.f, J.v, J.wat
     // mud and small stones off the tread
     let ph = min(.05 - log(1 - roll() * .9999) * .30, 1.3); let U = J.spin * (.80 + .2 * roll()); let la = roll() - .5;
     d.p += ht * (la * TREAD) - hd * (ROUND * sin(ph)); d.p.z += max(RADIUS - ROUND * cos(ph), 0) + .01; vel = (f * v - hd * (U * cos(ph))) * .92 + ht * (gauss() * (.6 + .05 * abs(U)) + J.side * .5) ; vel.z += abs(U) * sin(ph) * (.6 + .5 * roll()) + .4 * roll(); r = clamp(.0026 * exp(.62 * gauss()), .0011, .013);
-  } else if (J.kind == 7u) {
-    // splinters, bark, twigs, leaves of something that was hit
-    let e = normalize(vec3f(gauss(), gauss(), gauss() * .8 + .5)); d.p += e * (.12 * roll()); d.p.z += (roll() * .9) * J.rear; vel = f * (v * (.25 + .55 * roll())) + e * ((1.5 + 5 * roll()) * (.4 + .03 * v)); r = mix(.0035, .011, roll() * roll());
   } else if (J.kind == 8u) {
     // leaves that the car whirls up from the road
     d.p += rt * (gauss() * .55) - f * (roll() * 1.2); d.p.z += .04 + .25 * roll(); vel = f * (v * (.12 + .38 * roll())) + rt * (gauss() * 1.7) + vec3f(0, 0, 1.2 + .085 * v * roll()); r = mix(.010, .021, roll());
@@ -43,7 +40,7 @@ fn slot_at(J: Job, t: f32, c: vec3f) -> Slot { return Slot(c, t, J.f, J.v, J.wat
   } else {
     let w = throw_bow(slot_at(J, t, c), roll(), floor(roll() * 2), gauss() * .9); d.p = w.p; vel = w.v * (1 + .04 * gauss()) + vec3f(gauss(), gauss(), gauss()) * (.012 * v); r = .0014 * exp(.55 * gauss()); d.air = J.f * (v * (.30 + .25 * roll())); vel -= vec3f(d.air, 0);
   }
-  d.s0 = max(length(vel), .05); d.d = vel / d.s0; d.k = clamp(2.5e-4 / r, .06, 2.2); if (J.kind != 4u) { d.air = J.f * (v * (.10 + .14 * roll())); } if (J.kind == 4u) { d.k = .085 * exp(.6 * gauss()); } if (J.kind == 7u) { d.k = .35; d.air = vec2f(0); } if (J.kind == 8u) { d.k = 3.2; } d.w = select(J.area * exp(.35 * gauss()), 3.1416 * r * r, J.kind >= 6u); d.r = r; d.kind = J.kind; d.life = 1.5 * (.55 + .45 * roll());
+  d.s0 = max(length(vel), .05); d.d = vel / d.s0; d.k = clamp(2.5e-4 / r, .06, 2.2); if (J.kind != 4u) { d.air = J.f * (v * (.10 + .14 * roll())); } if (J.kind == 4u) { d.k = .085 * exp(.6 * gauss()); } if (J.kind == 8u) { d.k = 3.2; } d.w = select(J.area * exp(.35 * gauss()), 3.1416 * r * r, J.kind >= 6u); d.r = r; d.kind = J.kind; d.life = 1.5 * (.55 + .45 * roll());
   // where does it come down: on the ground, on the car, on the flap behind the wheel
   let wheelY = select(1.23, -1.23, J.rear > .5); var last = 0.0; var a = .010; var before = vec3f(0); let car0 = F.carPos + X.carVel * (t - X.now);
   for (var i = 0; i < 20; i++) {
@@ -62,9 +59,9 @@ fn slot_at(J: Job, t: f32, c: vec3f) -> Slot { return Slot(c, t, J.f, J.v, J.wat
   let u = (f32(n) + roll()) / f32(J.count); var p: Puff; p.t0 = mix(J.t0, J.t1, u); p.p = mix(J.p0, J.p1, u); let rt = vec3f(J.f.y, -J.f.x, 0); p.p += rt * ((roll() - .5) * TREAD); p.p.z += .03;
   p.f = J.f; p.v = J.v; p.side = J.side; p.rear = J.rear; p.w = J.area * exp(.4 * gauss()); p.kind = J.kind; p.life = 2.6;
   if (J.kind == 10u) { p.u = vec4f(min(-log(max(roll() * roll(), 1e-6)) * .235, 1.2), .52 + .36 * gauss(), .5 + .33 * gauss(), roll()); }
-  else if (J.kind >= 13u) { // steam of a sliding or spinning wheel, exhaust, fine stuff of an impact: out of one place with a speed
+  else if (J.kind >= 13u) { // steam of a sliding or spinning wheel, exhaust: out of one place with a speed
     let e = vec3f(gauss(), gauss(), gauss()); p.p = mix(J.p0, J.p1, u); var vel = vec3f(J.head * J.v, 0); var k = 1.6;
-    if (J.kind == 13u) { p.p += e * vec3f(.07, .07, .02); p.p.z = max(p.p.z, J.p0.z + .02); vel += vec3f(J.f * J.spin, .9 + 1.6 * roll()) + e * (.35 + .05 * J.spin); } else if (J.kind == 14u) { p.p += e * .15; vel += e * (1.5 + .10 * J.v); vel.z += 1; k = 2.4; } else { p.p += e * .012; vel += vec3f(J.f * J.spin, 0) + e * (.10 + .06 * abs(J.spin)); k = 1.1; }
+    if (J.kind == 13u) { p.p += e * vec3f(.07, .07, .02); p.p.z = max(p.p.z, J.p0.z + .02); vel += vec3f(J.f * J.spin, .9 + 1.6 * roll()) + e * (.35 + .05 * J.spin); } else { p.p += e * .012; vel += vec3f(J.f * J.spin, 0) + e * (.10 + .06 * abs(J.spin)); k = 1.1; }
     p.u = vec4f(vel, k * exp(.35 * gauss())); p.life = select(2.4, 1.9, J.kind == 15u); }
   else { // torn off the sheets: starts like them and is stopped by the air
     let c = mix(J.p0, J.p1, u); var w: Throw; if (J.kind == 11u) { w = throw_side(slot_at(J, p.t0, c), pow(roll(), .9), select(-1.0, 1.0, roll() < .72) * J.side, floor(roll() * 2), gauss()); } else { w = throw_bow(slot_at(J, p.t0, c), roll(), floor(roll() * 2), gauss()); }

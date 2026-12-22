@@ -72,6 +72,7 @@ Watch `road`: with full help it must stay below 1, or the car goes on turning by
 
 * **Cockpit:** the head has weight. Braking throws it 3 cm forward and lets it nod, a bend leans it 1 to 3 cm to the outside, both well damped, on top of the roll and dive of the body. In a slide it looks up to 13° to where the car really goes, to the right only: to the left it looks already, and the helmet of the driver would hide the road.
 * **From behind:** the camera looks along the way of the car, not along its nose: in a slide one sees the side of the car. It comes closer under braking and falls back when the car pulls away.
+* **A hit** throws every camera that rides on the car or behind it: once forward and down, one or two damped swings, quiet after .4 s. It counts from 1.2 m/s of lost speed on and grows ever more slowly: up to 6 cm and 4° in the car, half a metre behind it; the cameras beside the road stay still. The car in the picture follows its dent: it goes on into the tree by the depth of the dent, stays while it touches and comes back in a third of a second. Both come from the damage (`Damage.jerks`, `Damage.lean()`); the physics knows nothing of them.
 * **Shake and the movements of the head** follow the setting "camera shake"; the direction and the distance of the camera behind the car do not.
 
 ## Keyboard and gamepad
