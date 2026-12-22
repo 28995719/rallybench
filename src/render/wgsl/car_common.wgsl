@@ -1,12 +1,12 @@
 // What car and windscreen share: uniforms of the car (group 1), reflections of the cabin and of the world, shadow of the car on itself.
 // All positions and directions in car space (X right, Y forward, Z up). Needs frame, ambient, brdf, surface, sun, light in front of it.
-struct Node { lo: vec4f, size: vec4f, m0: vec4f, m1: vec4f, m2: vec4f, p0: vec4f, p1: vec4f, p2: vec4f }
+struct Node { lo: vec4f, size: vec4f, m0: vec4f, m1: vec4f, m2: vec4f, p0: vec4f, p1: vec4f, p2: vec4f }                // from number 64 on: bones of the driver, m = what the bone has done since the straight wheel, p = the same one frame ago
 @group(1) @binding(0) var<storage, read> nodes: array<Node>;
 @group(1) @binding(1) var<storage, read> lobes: array<vec4f>;              // 0-23: radiance of the world in the lobes, w = brightness; 24-47: directions; 48-71: sunlight spread over the lobes; 72-95: radiance again for things outside, where the lowest eight see only what lies above the horizon
 @group(1) @binding(2) var envCube: texture_cube<f32>;                      // the world around the car, world axes, blurred levels
 @group(1) @binding(3) var panoLit: texture_2d<f32>;                        // the cabin seen from its middle in its present light, windows included, blurred levels
 @group(1) @binding(4) var carShadow: texture_depth_2d;
-struct CarU { cam: vec3f, fill: f32, sunDir: vec3f, sun: f32, sunColor: vec3f, steer: f32, shadow: mat4x4f, leds: u32, screenGain: f32, wetGlass: f32, brake: f32, panoPos: vec3f, ground: f32, camPrev: vec3f, dashLight: f32, prevClip: mat4x4f, steerPrev: f32 }   // prevClip: car space of the last frame -> its picture
+struct CarU { cam: vec3f, fill: f32, sunDir: vec3f, sun: f32, sunColor: vec3f, steer: f32, shadow: mat4x4f, leds: u32, screenGain: f32, wetGlass: f32, brake: f32, panoPos: vec3f, ground: f32, camPrev: vec3f, dashLight: f32, prevClip: mat4x4f, steerPrev: f32, arm: f32, armPrev: f32, spare: f32, grip: vec4f, gripPrev: vec4f }   // prevClip: car space of the last frame -> its picture; arm: steering shape that the right sleeve shows; grip: shares of the right glove open, on the gear lever, on the handbrake (the rest: on the rim)
 @group(1) @binding(5) var<uniform> C: CarU;
 @group(1) @binding(6) var screenTex: texture_2d<f32>;
 @group(1) @binding(7) var behind: texture_2d<f32>;                         // the finished world behind the glass

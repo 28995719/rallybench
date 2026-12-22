@@ -9,14 +9,14 @@ import { initGpu, Unsupported, type Gpu } from '../core/gpu';
 import { mat4 } from '../core/math';
 import { Game } from '../game/game';
 import { fingerprint } from '../game/record';
-import { UI, loadSettings, saveSettings } from '../ui';
+import { UI, chosen, loadSettings, saveSettings } from '../ui';
 import { Track } from '../world/track';
 import { Files } from './files';
 import { FilmMoment } from './film';
 import type { Moment } from './frame';
 import { Loading, nextFrame } from './loading';
 import { builtIn, onWindows } from './machine';
-import { Pace, PRESETS } from './pace';
+import { Pace, PRESETS, shares } from './pace';
 import type { Params } from './params';
 import { Robot } from './robot';
 import { Scene } from './scene';
@@ -25,8 +25,6 @@ import { Stats } from './stats';
 
 declare global { interface Window { __ready?: boolean; __fail?: string; __stats?: any; __frames?: any; __dump?: (which?: string) => Promise<{ w: number; h: number; data: string }>; __regions?: (w?: number) => Promise<{ w: number; h: number; names: string[]; data: string }>; __R?: any; __app?: any } }
 
-/** Has the player ever changed a setting? (written by src/ui/settings.ts) */
-const touched = () => { try { return localStorage.getItem('trollvei84.settings') !== null; } catch { return false; } };
 /** pixels of the output while the page loads */
 const MODERATE = 1920 * 1080;
 /** pictures that are drawn when something has changed while the game stands still: the anti-aliasing needs some to settle */
@@ -76,7 +74,7 @@ export class App {
   /** size of the output while loading: the full size of a large window would need a gigabyte only for the measurement */
   private first = 1;
   /** ?w= &h= ask for exactly this size */
-  private preset() { const q = PRESETS[this.settings.quality]; this.pace.use(this.p.w ? { ...q, size: 1 } : q); this.scene.quality(q); }
+  private preset(gently = false) { const q = PRESETS[this.settings.quality]; this.pace.use(this.p.w ? { ...q, size: 1 } : q, gently); this.scene.quality(q); }
 
   /** What does the picture cost on this machine? Three sizes, a third of a second each. The car stands at the start line and the camera sits in it: what the player sees first. */
   private async calibrate(tell: () => void) {
@@ -88,12 +86,18 @@ export class App {
       for (let n = 0; n < 20 && (n < 6 || performance.now() - t0 < 350); n++) { delete T.ms['(gpu)']; const t1 = performance.now(); await one(); const wall = performance.now() - t1; if (T.ms['(gpu)'] === undefined) await new Promise(r => setTimeout(r)); list.push(T.ms['(gpu)'] ?? wall); } await nextFrame(); return list.sort((x, y) => x - y)[list.length >> 2];
     };
     // the small size tells what does not depend on the number of pixels
-    const Z = this.first, small = Z * .35, a = await time(Z, 1), b = await time(Z, lo), c = this.p.w ? b * .3 : await time(small, lo); if (this.dead) return; const all = Z * Z, less = this.p.w ? 0 : small * small, world = Math.max(.05, (a - b) / (1 - lo * lo) / all), both = Math.max(.05, (b - c) / (all - less)); P.learn({ fixed: Math.max(.1, b - both * all), output: Math.max(.05, both - world * lo * lo), world });
+    const Z = this.first, small = Z * .35, a = await time(Z, 1), b = await time(Z, lo), c = this.p.w ? b * .3 : await time(small, lo); if (this.dead) return; P.learn(shares(a, b, c, Z, this.p.w ? 0 : small, lo));
   }
-  /** As long as nobody has changed a setting: the finest preset that reaches 60 pictures a second with something to spare, all pixels of a large display when that costs little. */
+  /** As long as nobody has chosen the graphics: the finest preset that reaches 60 pictures a second with something to spare, all pixels of a large display when that costs little. */
   private choose() {
-    const P = this.pace; if (this.p.test || this.p.quality || P.fixed !== null || touched()) return; const S = this.scene, side = Math.max(S.canvas.clientWidth, S.canvas.clientHeight) * devicePixelRatio, full = side > 2600 ? 3840 : 2560, grow = Math.max(1, Math.min(side, full) / Math.min(side, 2560)), s = this.settings;
+    if (!this.free) return; const P = this.pace, S = this.scene, side = Math.max(S.canvas.clientWidth, S.canvas.clientHeight) * devicePixelRatio, full = side > 2600 ? 3840 : 2560, grow = Math.max(1, Math.min(side, full) / Math.min(side, 2560)), s = this.settings;
     if (P.fits(PRESETS.ultra, .9, 1.6, grow)) { s.quality = 'ultra'; s.maxPixels = full; } else s.quality = P.fits(PRESETS.high, .55) ? 'high' : P.fits(PRESETS.medium, .5, .85) ? 'medium' : 'low'; this.ui?.setSettings(s);
+  }
+  private get free() { return !(this.p.test || this.p.quality || this.pace.fixed !== null || chosen()); }
+  /** During a drive: the machine was busy when it was measured and can do more now. Only ever a finer preset. */
+  private finer() {
+    const P = this.pace, all = ['low', 'medium', 'high', 'ultra'] as const, fits = [() => true, () => P.fits(PRESETS.medium, .5, .85), () => P.fits(PRESETS.high, .55), () => P.fits(PRESETS.ultra, .9, 1.6)], now = all.indexOf(this.settings.quality); if (!this.free) return;
+    for (let k = 3; k > now; k--) if (fits[k]()) { this.settings.quality = all[k]; this.ui?.setSettings(this.settings); this.preset(true); return; }
   }
 
   private begin() {
@@ -124,7 +128,7 @@ export class App {
     // in the pause the picture stays as it is; it is drawn again only when something has changed
     const paused = h.phase === 'pause'; if (paused && this.settle <= 0) { this.lastDraw = 0; if (p.stats) this.stats.show(now); return; } if (paused) this.settle--; const step = paused ? 0 : dt * G.flow; this.time += step; S.frame.flow = G.flow;
     G.open = S.draw(this.moment(G), h, this.settings, this.time, step).tanY; this.sent(); const cpu = performance.now() - t0, ms = this.lastDraw ? now - this.lastDraw : real; this.lastDraw = now; const T = S.R.timer.ms, gpu = T['(gpu)'] ?? 0; this.stats.add(ms, cpu, gpu, G.car.s);
-    if (!paused) this.pace.step(gpu, ms, now, h.phase === 'menu' || h.phase === 'finish' || h.phase === 'countdown' || G.view.cut); if (!paused) this.slow(ms); if (p.stats) this.stats.show(now, `${h.phase} s ${G.car.s.toFixed(1)}  d ${G.car.d.toFixed(2)}  ${(G.car.speed * 3.6).toFixed(0)} km/h`); if (++this.pictures === p.frames) this.ready();
+    if (!paused) { this.pace.step(gpu, ms, now, h.phase === 'menu' || h.phase === 'finish' || h.phase === 'countdown' || G.view.cut, h.phase === 'replay' ? 'replay' : G.view.mode === 'cockpit' ? 'seat' : 'outside'); if (this.pace.relearn()) this.finer(); this.slow(ms); } if (p.stats) this.stats.show(now, `${h.phase} s ${G.car.s.toFixed(1)}  d ${G.car.d.toFixed(2)}  ${(G.car.speed * 3.6).toFixed(0)} km/h`); if (++this.pictures === p.frames) this.ready();
   }
 
   /** ?out=200&dist=6&up=1.6: another camera, degrees around the car (0 = in front of it) */

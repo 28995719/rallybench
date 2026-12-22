@@ -2,7 +2,7 @@
  * The entry form: the name on the time card, and in front of the first start the step that the author asks for (author.ts). Later the same form changes the name.
  *
  * Enter always means the road sign, whatever has the cursor, and every letter goes into the name. The big sign is a real link, so no browser blocks it. Whoever comes back from there, or waits a few seconds, is entered;
- * nothing is checked. "Already following" goes on at once. Both work with keyboard, gamepad, mouse and touch.
+ * nothing is checked, so people who follow already get in the same way. There is no second button beside it: everybody sees the page of the author once. Works with keyboard, gamepad, mouse and touch.
  */
 import { cleanName } from '../net/name';
 import { AUTHOR, LOGO } from './author';
@@ -22,14 +22,14 @@ export interface EntryEvents { /** a finished name, and the form is done */ save
 
 export class EntryForm {
   readonly name = 'entry'; readonly el: HTMLElement; readonly field: Letters;
-  private go: HTMLElement; private quiet = h('button', 'quiet', 'Already following'); private rule = h('p', 'rule', h('span', '', '2 to 16 Latin letters or figures'), h('span', '', 'Name and best run go to the world table')); private keys = h('footer', 'hints'); private index = 1; private away = 0; private timer = 0; private asks: boolean;
+  private go: HTMLElement; private quiet = h('button', 'quiet', REMOVE); private rule = h('p', 'rule', h('span', '', '2 to 16 Latin letters or figures'), h('span', '', 'Name and best run go to the world table')); private keys = h('footer', 'hints'); private index = 1; private away = 0; private timer = 0; private asks: boolean;
 
   /** first = in front of the first start, else the form only changes the name; `about` = printed lines: what is driven */
   constructor(private driver: Driver, readonly first: boolean, about: [string, string][], private on: EntryEvents, private typing: boolean, /** takes the runs of this browser out of the table of the world; missing = there are none */ private wipe?: () => Promise<boolean>) {
     paper(document.documentElement); this.asks = first && AUTHOR.ask; this.field = new Letters(driver.entered ? driver.name : '', driver.name, () => this.check());
     this.field.refused = () => { this.rule.classList.remove('bad'); void this.rule.offsetWidth; this.rule.classList.add('bad'); this.shown = performance.now(); };
     const sheet = h('div', 'paper form', h('header', '', h('div', '', h('h2', '', 'Entry form'), h('p', '', 'Trollvei 84, special stage 7')), h('span', 'box', '84')), h('p', 'th', 'Name on the time card'), this.field.el, this.rule, h('div', 'foot', ...about.map(([a, b]) => h('div', '', h('small', '', a), h('b', '', b)))), h('div', 'stamp', 'Accepted'));
-    if (first) this.wipe = undefined; if (this.wipe) this.quiet.textContent = REMOVE; this.quiet.type = 'button'; this.quiet.addEventListener('click', () => { if (this.wipe) void this.remove(this.wipe); else this.enter(); }); this.quiet.addEventListener('pointermove', () => this.select(2)); this.quiet.hidden = !this.asks && !this.wipe;
+    if (first) this.wipe = undefined; this.quiet.type = 'button'; this.quiet.addEventListener('click', () => { if (this.wipe) void this.remove(this.wipe); }); this.quiet.addEventListener('pointermove', () => this.select(2)); this.quiet.hidden = !this.wipe;
     this.go = this.big(); this.el = h('section', 'page side entry', sheet, this.go, this.quiet, this.keys); this.select(1); this.hints();
   }
 
@@ -50,7 +50,7 @@ export class EntryForm {
   private forget() { this.away = 0; clearTimeout(this.timer); document.removeEventListener('visibilitychange', this.returned); window.removeEventListener('focus', this.returned); }
   private returned = () => {
     if (!this.el.isConnected) return this.forget(); if (document.hidden || performance.now() - this.away < 300) return;
-    this.forget(); this.asks = false; const old = this.go; this.go = this.big(); old.replaceWith(this.go); this.quiet.hidden = true; this.el.classList.add('accepted'); this.select(1); this.go.focus({ preventScroll: true });
+    this.forget(); this.asks = false; const old = this.go; this.go = this.big(); old.replaceWith(this.go); this.el.classList.add('accepted'); this.select(1); this.go.focus({ preventScroll: true });
   };
   private enter() { const n = this.result; if (!n) { this.bad = true; this.check(); this.select(0); return; } this.forget(); this.on.save(n); this.on.go(); }
 

@@ -39,7 +39,7 @@ VARG, KESTREL, NORDLYS and all other brands on the car, the names on its windows
 
 *Pictures of the running game, nothing is retouched.*
 
-One stage, one car, one weather. No rivals on the road, but a board with the best times of the world, and you can watch your run again from outside. The first visit loads about 220 MB; after that the browser has everything. Before the first start the entry form asks for a name and to follow the author on X: a plain link, nothing is checked, and *Already following* goes on at once.
+One stage, one car, one weather. No rivals on the road, but a board with the best times of the world, and you can watch your run again from outside. The first visit loads about 220 MB; after that the browser has everything. Before the first start the entry form asks for a name and to follow the author on X: a plain link, nothing is checked.
 
 ## What you need
 
@@ -100,7 +100,7 @@ A laptop with two graphics units may give the browser the slow one. If the pictu
 | `src/world` | the road as numbers |
 | `functions` | the board of times (Cloudflare Pages) |
 | `pipeline` | turns the film scene into `public/assets` |
-| `test` | one small page per part: `/test/road.html`, `/test/rain.html`, … |
+| `test` | one small page per part: `/test/road.html`, `/test/rain.html`, …; without a browser `node test/physics.test.ts`, `track.test.ts`, `scores.test.ts`, `pace.test.ts` (sharpness), `body.test.ts` (the driver's right hand) |
 | `tools` | pictures, measurements, a robot that plays, the check before a release |
 
 TypeScript and WGSL. The only package inside the game is [meshoptimizer](https://github.com/zeux/meshoptimizer) (it unpacks the triangles).

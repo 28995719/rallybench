@@ -20,7 +20,7 @@ if (dash.draw(car, hud)) upload(dash.canvas);
 * After the finish the instruments stand still for 1.6 s, as long as the game shows the car from inside; then the time card comes. Back from the replay it comes at once.
 * The second argument of `update()` only names the speed of the replay (`4×`, `Slow motion`, `Held`).
 * `F` (full screen) and `H` (instruments) are handled here, in every phase.
-* `ui.setSettings(s)`: settings that were changed somewhere else. The interface stores its own changes (`localStorage`: `trollvei84.settings`, `trollvei84.times`, `trollvei84.driver`, `trollvei84.world`) and reports them through `settings(s)`.
+* `ui.setSettings(s)`: settings that were changed somewhere else. The interface stores its own changes (`localStorage`: `trollvei84.settings`, `trollvei84.times`, `trollvei84.driver`, `trollvei84.world`) and reports them through `settings(s)`. Graphics and sharpness are stored only after somebody has chosen them; until then they follow from the measurement at the start.
 * `ui.unsupported(reason)`, `ui.deviceLost(reason)`, `ui.fatal(title, text)` end everything with a page. `ui.slowGpu(name)`: menu and pause say how to give the browser the faster graphics card.
 * `hud: false` hides all instruments, also the start clock; the time at the finish and the time card still come.
 * Runs of the computer (`result.driver`) get into no list. With `test: true`, or in a browser that is steered by a program, there is no entry form and nothing is sent.
@@ -29,7 +29,7 @@ if (dash.draw(car, hud)) upload(dash.canvas);
 
 ## The first start, and phones
 
-* The first "Start stage" opens the entry form: a name for the time card (2 to 16 Latin letters or figures, an empty field takes "Driver 4821") and the step that the author asks for, a link to the own page on X. Nothing is checked: whoever comes back, or waits six seconds, is entered, and "Already following" goes on at once. It is never shown again; the name can be changed under *Driver*.
+* The first "Start stage" opens the entry form: a name for the time card (2 to 16 Latin letters or figures, an empty field takes "Driver 4821") and the step that the author asks for, a link to the own page on X. Nothing is checked: whoever comes back, or waits six seconds, is entered. It is never shown again; the name can be changed under *Driver*.
 * `author.ts` holds name, links and logo. `ask: false` leaves only the name in the form. No script and no picture comes from X.
 * Who made it stands on every screen (`madeBy()`, the last child of `.ui`): in the corner, during the drive above the rev bar, also when H hides the instruments. A new page must leave the corner at the bottom right free, or move `.made`.
 * On the form all letters go into the name, none reaches the game. A gamepad turns a wheel of letters: up and down, A next, X delete, B done.

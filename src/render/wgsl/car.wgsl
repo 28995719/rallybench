@@ -1,5 +1,5 @@
 // The car: vertices, light, materials. Needs car_common in front of it.
-struct SetU { prt: array<vec4f, 6>, ind: array<vec4f, 6>, fill: f32, emit: f32, inside: f32, free: f32, morphFirst: u32, morphCount: u32, morphScale: f32, morphAngles: u32 }
+struct SetU { prt: array<vec4f, 6>, ind: array<vec4f, 6>, fill: f32, emit: f32, inside: f32, free: f32, morphFirst: u32, morphCount: u32, morphScale: f32, morphAngles: u32, gripFirst: u32, gripCount: u32 }
 @group(2) @binding(0) var tBase: texture_2d<f32>;
 @group(2) @binding(1) var tNrm: texture_2d<f32>;
 @group(2) @binding(2) var tOrm: texture_2d<f32>;
@@ -16,28 +16,38 @@ struct CarOut { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(
 
 fn apply(n: Node, p: vec3f) -> vec3f { let q = vec4f(p, 1); return vec3f(dot(n.m0, q), dot(n.m1, q), dot(n.m2, q)); }
 fn turn(n: Node, v: vec3f) -> vec3f { return vec3f(dot(n.m0.xyz, v), dot(n.m1.xyz, v), dot(n.m2.xyz, v)); }
-/** Straps and cable follow the head with a share per vertex. */
-fn placed(v: CarIn, N: Node, p: vec3f) -> vec3f { let q = apply(N, p); if (N.lo.w < .5) { return q; } return mix(q, apply(nodes[u32(N.lo.w) - 1u], q), v.pos.w); }
 struct Local { p: vec3f, n: vec3f }
 fn morphs(v: CarIn) -> bool { return U.morphCount > 0u && v.vi >= U.morphFirst && v.vi < U.morphFirst + U.morphCount; }
-/** Place at the angle the steering wheel had one frame ago. */
-fn place_was(v: CarIn, N: Node) -> vec3f {
-  let k = clamp(C.steerPrev, 0, f32(U.morphAngles) - 1.001); let a = u32(k); let i = v.vi - U.morphFirst; let A = morphPos[a * U.morphCount + i]; let B = morphPos[(a + 1u) * U.morphCount + i];
-  let da = vec3f(f32(i32(A.x << 16u) >> 16u), f32(i32(A.x) >> 16u), f32(i32(A.y << 16u) >> 16u)); let db = vec3f(f32(i32(B.x << 16u) >> 16u), f32(i32(B.x) >> 16u), f32(i32(B.y << 16u) >> 16u)); return N.lo.xyz + N.size.xyz * v.pos.xyz + mix(da, db, k - f32(a)) * U.morphScale;
+/** The driver hangs on bones: x = number of the first of two, y = share of the second one; x = 0: a part of the car. */
+fn bone(v: CarIn) -> vec2f { let c = u32(v.pos.w * 65535 + .5); let k = c >> 13u; if (k == 0u) { return vec2f(0); } let s = min(f32(c & 8191u) / 1024, 6.999); return vec2f(56 + f32(k) * 8 + floor(s), fract(s)); }
+/** Steering shape of this point: the right sleeve leaves the wheel with the hand, from the shoulder on more and more. */
+fn shape(v: CarIn, steer: f32, arm: f32) -> f32 { let c = u32(v.pos.w * 65535 + .5); return clamp(select(steer, mix(steer, arm, smoothstep(1.0, 3.0, f32(c & 8191u) / 1024)), (c >> 13u) == 1u), 0, f32(U.morphAngles) - 1.001); }
+fn offset(i: u32) -> vec3f { let a = morphPos[i]; return vec3f(f32(i32(a.x << 16u) >> 16u), f32(i32(a.x) >> 16u), f32(i32(a.y << 16u) >> 16u)); }
+fn normal_at(i: u32) -> vec3f { return oct_decode(unpack4x8snorm(morphNrm[i >> 1u] >> ((i & 1u) * 16u)).xy); }
+fn grips(v: CarIn) -> bool { return U.gripCount > 0u && v.vi >= U.gripFirst && v.vi < U.gripFirst + U.gripCount; }
+fn grip_at(v: CarIn, k: u32) -> u32 { return U.morphAngles * U.morphCount + k * U.gripCount + v.vi - U.gripFirst; }
+/** Place before the bones: sleeves, gloves and belts follow the steering wheel, the right glove also what the hand holds. */
+fn posed(v: CarIn, N: Node, steer: f32, arm: f32, grip: vec4f) -> vec3f {
+  let p = N.lo.xyz + N.size.xyz * v.pos.xyz; if (!morphs(v)) { return p; }
+  let k = shape(v, steer, arm); let a = u32(k); let i = a * U.morphCount + v.vi - U.morphFirst; var d = mix(offset(i), offset(i + U.morphCount), k - f32(a));
+  if (grips(v)) { let w = grip.x + grip.y + grip.z; if (w > 0) { d = d * (1 - w) + offset(grip_at(v, 0u)) * grip.x + offset(grip_at(v, 1u)) * grip.y + offset(grip_at(v, 2u)) * grip.z; } } return p + d * U.morphScale;
 }
-fn back(n: Node, p: vec3f) -> vec3f { let q = vec4f(p, 1); return vec3f(dot(n.p0, q), dot(n.p1, q), dot(n.p2, q)); }
 fn local(v: CarIn, N: Node) -> Local {
-  var o: Local; o.p = N.lo.xyz + N.size.xyz * v.pos.xyz; o.n = oct_decode(v.nrm);
-  if (morphs(v)) {                                                                             // sleeves, gloves and belts follow the steering wheel
-    let k = clamp(C.steer, 0, f32(U.morphAngles) - 1.001); let a = u32(k); let f = k - f32(a); let i = v.vi - U.morphFirst; let A = morphPos[a * U.morphCount + i]; let B = morphPos[(a + 1u) * U.morphCount + i];
-    let da = vec3f(f32(i32(A.x << 16u) >> 16u), f32(i32(A.x) >> 16u), f32(i32(A.y << 16u) >> 16u)); let db = vec3f(f32(i32(B.x << 16u) >> 16u), f32(i32(B.x) >> 16u), f32(i32(B.y << 16u) >> 16u)); o.p += mix(da, db, f) * U.morphScale;
-    let ia = a * U.morphCount + i; let ib = ia + U.morphCount; let na = unpack4x8snorm(morphNrm[ia >> 1u] >> ((ia & 1u) * 16u)).xy; let nb = unpack4x8snorm(morphNrm[ib >> 1u] >> ((ib & 1u) * 16u)).xy; o.n = normalize(mix(oct_decode(na), oct_decode(nb), f));
-  }
-  return o;
+  var o: Local; o.p = posed(v, N, C.steer, C.arm, C.grip); o.n = oct_decode(v.nrm); if (!morphs(v)) { return o; }
+  let k = shape(v, C.steer, C.arm); let a = u32(k); let i = a * U.morphCount + v.vi - U.morphFirst; var n = mix(normal_at(i), normal_at(i + U.morphCount), k - f32(a)); let g = C.grip; let w = g.x + g.y + g.z;
+  if (w > 0 && grips(v)) { n = n * (1 - w) + normal_at(grip_at(v, 0u)) * g.x + normal_at(grip_at(v, 1u)) * g.y + normal_at(grip_at(v, 2u)) * g.z; } o.n = normalize(n); return o;
+}
+fn placed(v: CarIn, N: Node, p: vec3f) -> vec3f { let b = bone(v); if (b.x == 0) { return apply(N, p); } let i = u32(b.x); return mix(apply(nodes[i], p), apply(nodes[i + 1u], p), b.y); }
+fn turned(v: CarIn, N: Node, n: vec3f) -> vec3f { let b = bone(v); if (b.x == 0) { return turn(N, n); } let i = u32(b.x); return normalize(mix(turn(nodes[i], n), turn(nodes[i + 1u], n), b.y)); }
+fn back(n: Node, p: vec3f) -> vec3f { let q = vec4f(p, 1); return vec3f(dot(n.p0, q), dot(n.p1, q), dot(n.p2, q)); }
+/** Where the point was one frame ago, car space of then. */
+fn was(v: CarIn, N: Node, p: vec3f) -> vec3f {
+  var a = p; if (morphs(v) && (C.steerPrev != C.steer || C.armPrev != C.arm || any(C.gripPrev != C.grip))) { a = posed(v, N, C.steerPrev, C.armPrev, C.gripPrev); }
+  let b = bone(v); if (b.x == 0) { return back(N, apply(N, a)); } let i = u32(b.x); return mix(back(nodes[i], a), back(nodes[i + 1u], a), b.y);
 }
 @vertex fn car_vertex(v: CarIn) -> CarOut {
-  let N = nodes[v.id & 255u]; let l = local(v, N); var o: CarOut; o.p = placed(v, N, l.p); o.normal = turn(N, l.n); o.tangent = vec4f(turn(N, oct_decode(v.tan.xy)), sign(v.tan.z)); o.uv = v.uv; o.id = v.id; o.rel = to_world(o.p - C.cam); if (V.kind == 1) { o.rel = to_world(o.p) + (F.carPos - V.cam); } o.pos = V.viewProj * vec4f(o.rel, 1);
-  var a = l.p; if (C.steerPrev != C.steer && morphs(v)) { a = place_was(v, N); } let q = apply(N, a); o.was = back(N, q); if (N.lo.w >= .5) { let T = nodes[u32(N.lo.w) - 1u]; o.was = mix(o.was, back(T, apply(T, q)), v.pos.w); } return o;
+  let N = nodes[v.id & 255u]; let l = local(v, N); var o: CarOut; o.p = placed(v, N, l.p); o.normal = turned(v, N, l.n); o.tangent = vec4f(turned(v, N, oct_decode(v.tan.xy)), sign(v.tan.z)); o.uv = v.uv; o.id = v.id; o.rel = to_world(o.p - C.cam); if (V.kind == 1) { o.rel = to_world(o.p) + (F.carPos - V.cam); } o.pos = V.viewProj * vec4f(o.rel, 1);
+  o.was = was(v, N, l.p); return o;
 }
 /** Second target of the cabin: how far the point has moved in the picture since the last frame, without the jitter. */
 struct Two { @location(0) color: vec4f, @location(1) step: vec2f }

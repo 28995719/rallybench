@@ -21,7 +21,7 @@
 1. WebGPU first, then the download. Without WebGPU, without a graphics card, with a missing file or a lost driver a page of the interface says so in plain words.
 2. All files come side by side (8 at a time, first what is needed first). Every part of the picture is loaded and draws two small test pictures inside of error scopes. A broken part is taken out again with everything that it has hooked in, one line in the console names it (`<name> is broken and stays out`), the game goes on without it.
 3. Seven places of the stage are drawn behind the loading screen, so that no shader and no texture arrives while somebody drives. Until the measurement is over the picture has at most 1920 x 1080 pixels: the targets of a full Retina window would come on top of the peak of memory while loading.
-4. `App.calibrate()` measures three sizes of the picture and `Pace` learns the cost of this machine. As long as nobody has changed a setting, the preset follows from that too.
+4. `App.calibrate()` measures three sizes of the picture and `Pace` learns the cost of this machine. As long as nobody has chosen graphics or sharpness, the preset follows from that too, anew at every visit.
 
 ## The loop
 
@@ -32,10 +32,12 @@
 
 ## Speed control (`pace.ts`)
 
-Time of a picture = `fixed + output · size² + world · (size · scale)²`. `size` is the size of the output / pixels of the window (changes only behind the loading screen, or when nothing else helps), `scale` the size of the world in front of the anti-aliasing (moves while driving, in steps of .05). `load` = measured / expected time: how heavy the place is and how busy the machine is.
+Time of a picture = `fixed + output · size² + world · (size · scale)²`. `size` is the size of the output / pixels of the window (chosen behind the loading screen; during a drive it changes only when nothing else helps, or when it is much too coarse), `scale` the size of the world in front of the anti-aliasing (moves while driving, in steps of .05). `load` = measured / expected time: how heavy the place is and how busy the machine is.
 
 * The start measurement stands at the start line. The heaviest places (low sun) cost up to 1.3 times as much, so `size` is chosen for them with the smallest scale; the scale then uses what is left in the lighter places.
 * Too slow for .1–.35 s: the scale goes down to what fits. Enough room for 1.5–8 s: it goes up, large steps sooner than small ones. When the smallest scale is still too slow, `size` goes down, and only when the smallest size is too slow as well, every second refresh is used. 12 % of the time stay free.
+* The machine may have been busy with something else while it was measured. So the three times are kept to shares that a graphics card can have (`shares`). When pictures out of the seat cost less than .8 of the expected time for two seconds, the costs are corrected (`relearn`) and a finer preset may follow, never a coarser one. With room for .1 more, `size` grows during a drive, by .25 at most at once; when a growth has to be taken back, the next one waits longer.
+* Seat, outside and replay have a `load` each: from outside the cabin is missing and everything is cheaper, which says nothing about the next drive.
 * Displays above 60 Hz: more than 60 pictures a second only when that costs hardly any sharpness.
 * Presets: `PRESETS` holds the limits of scale and size, coarseness of the plants, size of the mirror picture in the road, steps through the sun beams, shape of the car in its shadow.
 * Six seconds of slow pictures at the coarsest size on Windows with a graphics unit inside of the processor: a hint how to choose the real card.
@@ -62,9 +64,10 @@ For tests: `__ready`, `__fail`, `__stats`, `__frames` (times of every picture), 
 
 ## Tools
 
-All of them need the development server (or `BASE=` address of a build) and use `tools/browser.mjs`.
+Unless it says otherwise, they need the development server (or `BASE=` address of a build) and use `tools/browser.mjs`.
 
 * `node tools/bench.mjs [on=local] [hz=60] [s=10] [w= h= dpr=] [quality=] [scale=1]`: the computer drives, prints rate, 1 % low, late and longest pictures with their place, time of every pass. `hz=0` = as fast as possible. Times are only worth something when nobody else uses the graphics card. On Apple the passes overlap, there only `(gpu)` counts.
+* `node test/pace.test.ts` (no server, no browser): the speed control with a pretended graphics card, heavy places and other programs that take their share.
 * `node tools/drive.mjs [stage keys sizes tabs pad pages memory]`: a robot with real key events plays from the menu to the finish and back, tries wild keys, sizes of the window, other tabs, a gamepad that is pulled out, missing WebGPU, missing files, a lost driver, five restarts. Pictures in `shots/app/`, exit code 1 when a check fails. `skip=1250` shortens the stage; `slow=6 "more=&step=40"` for a computer that draws only a few pictures a second.
 * `BUILD_DIR=… python tools/compare.py world 150 270`: film | game | difference with the same exposure and numbers per region.
 * `node tools/manifest.mjs dist/assets`: part of the build, see below.

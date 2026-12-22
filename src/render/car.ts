@@ -4,6 +4,7 @@ import { bufferOf, shader, target } from '../core/gpu';
 import type { Loader } from '../core/loader';
 import type { Textures } from '../core/textures';
 import type { CarState } from '../types';
+import type { BodyMeta } from './body';
 import { DEPTH, HDR, depthState, entry, layoutOf } from './layouts';
 import { mat4, type Mat4 } from '../core/math';
 import commonCode from './wgsl/car_common.wgsl?raw';
@@ -11,28 +12,28 @@ import carCode from './wgsl/car.wgsl?raw';
 
 export type DrawKind = 'opaque' | 'glass' | 'visor' | 'screen' | 'led' | 'emissive' | 'cutout' | 'mirror' | 'lamp' | 'print';
 export interface Draw { kind: DrawKind; first: number; count: number; hero?: number; lod?: number; name?: string; index?: number; color?: number[]; strength?: number; light?: string }
-interface NodeMeta { name: string; parent: string | null; lo: number[]; size: number[]; pivot?: number[]; axes?: number[][]; /** axis of a paddle, car space at rest */ hinge?: { point: number[]; axis: number[] }; draws: Draw[] }
-interface SetMeta { nodes: NodeMeta[]; /** straps and cable: every vertex takes over a share of the movement of another node (4th value of its place) */ follow?: { node: string; target: string }; morph?: { nodes: string[]; angles: number[]; scale: number; ranges?: { first: number; count: number; at: number }[]; first?: number; count?: number }; prtScale: number[]; indScale?: number[]; fillScale?: number; emitScale?: number; [k: string]: any }
+interface NodeMeta { name: string; parent: string | null; lo: number[]; size: number[]; pivot?: number[]; axes?: number[][]; draws: Draw[] }
+interface SetMeta { nodes: NodeMeta[]; /** skeleton of the driver: the 4th value of the place of a vertex says which bone moves it */ body?: BodyMeta; morph?: { nodes: string[]; angles: number[]; scale: number; first?: number; count?: number; /** right glove: three more shapes */ grip?: { first: number; count: number } }; prtScale: number[]; indScale?: number[]; fillScale?: number; emitScale?: number; [k: string]: any }
 
 export const SETS = ['cabin', 'driver', 'wheel', 'exterior'] as const; export type SetName = typeof SETS[number];
-const NODE_FLOATS = 32, MAX_NODES = 64;
+const NODE_FLOATS = 32, MAX_NODES = 64, BONES = 40;
 
-interface Node { meta: NodeMeta; id: number; rest: Mat4; inv: Mat4; local: Mat4; /** node whose movement it shares, + 1 */ follows: number }
+interface Node { meta: NodeMeta; id: number; rest: Mat4; inv: Mat4; local: Mat4 }
 interface CarSet { name: SetName; meta: SetMeta; vb: GPUBuffer; ib: GPUBuffer; group: GPUBindGroup; nodes: Node[]; morph: boolean; uniform: GPUBuffer }
 
 /** What to draw: which sets, which level, only what the driver's eyes can see. */
-export interface CarView { sets: SetName[]; lod: number; hero: boolean; kinds: DrawKind[]; /** name of a draw that somebody else shows */ without?: string }
+export interface CarView { sets: SetName[]; lod: number; hero: boolean; kinds: DrawKind[]; /** draws whose name begins like this are left out */ without?: string[] }
 
 /** Which switch of F.lamps a lamp belongs to (0 = always off). */
 const LAMP: Record<string, number> = { head: 1, aux: 2, brake: 3, rear: 4, indicator: 5, reverse: 6 };
 export class Car {
-  readonly sets = new Map<SetName, CarSet>(); private setLayout: GPUBindGroupLayout; readonly layout: GPUBindGroupLayout; private pipes = new Map<string, GPURenderPipeline>(); private module!: GPUShaderModule; readonly nodeBuf: GPUBuffer; private nodeData = new Float32Array(NODE_FLOATS * MAX_NODES); private nodes: Node[] = []; private tmp = mat4.create(); private tmp2 = mat4.create();
+  readonly sets = new Map<SetName, CarSet>(); private setLayout: GPUBindGroupLayout; readonly layout: GPUBindGroupLayout; private pipes = new Map<string, GPURenderPipeline>(); private module!: GPUShaderModule; readonly nodeBuf: GPUBuffer; private nodeData = new Float32Array(NODE_FLOATS * (MAX_NODES + BONES)); /** bones of the driver, 3 rows each: what they have done since the straight wheel (DriverBody.bones) */ readonly bones = new Float32Array(BONES * 12); private bonesWas: Float32Array | null = null; private nodes: Node[] = []; private tmp = mat4.create(); private tmp2 = mat4.create();
   readonly prev = new Map<number, Mat4>(); /** folder of the sets inside the assets */ folder = 'car';
   constructor(private gpu: Gpu, private frameLayout: GPUBindGroupLayout, private shared: string) {
     const { sto, tex, uni } = entry; const d = gpu.device;
     this.layout = layoutOf(gpu, 'car', [sto(0), sto(1), tex(2, 'float', 'cube'), tex(3), tex(4, 'depth'), uni(5), tex(6), tex(7), tex(8)]);
     this.setLayout = layoutOf(gpu, 'car set', [tex(0), tex(1), tex(2), tex(3, 'float', '2d-array'), tex(4, 'float', '2d-array'), tex(5), tex(6), uni(7), sto(8), sto(9)]);
-    this.nodeBuf = d.createBuffer({ size: this.nodeData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: 'car nodes' }); this.module = shader(d, `${shared}\n${commonCode}\n${carCode}`, 'car');
+    for (let b = 0; b < BONES; b++) for (let k = 0; k < 3; k++) this.bones[b * 12 + k * 5] = 1; this.nodeBuf = d.createBuffer({ size: this.nodeData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: 'car nodes' }); this.module = shader(d, `${shared}\n${commonCode}\n${carCode}`, 'car');
   }
 
   async load(loader: Loader, textures: Textures, name: SetName) {
@@ -45,10 +46,9 @@ export class Car {
     for (const n of m.nodes) for (const x of n.draws) { if (x.kind === 'lamp') x.index = LAMP[x.light ?? ''] ?? 0; if (x.kind === 'glass') x.index = (x as { tint?: number[] }).tint?.every(k => k === 1) ? 1 : 0; }
     // light scales, morph table
     const u = new Float32Array(64), uu = new Uint32Array(u.buffer); for (let i = 0; i < 24; i++) { u[i] = m.prtScale?.[i] ?? 1; u[24 + i] = m.indScale?.[i] ?? 1; } u[48] = m.fillScale ?? 0; u[49] = m.emitScale ?? 0;
-    if (m.morph) { uu[52] = m.morph.first ?? 0; uu[53] = m.morph.count ?? p.shape('morph_pos')[1]; u[54] = m.morph.scale; uu[55] = m.morph.angles.length; }
-    const nodes: Node[] = m.nodes.map(meta => { const a = meta.axes ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]], c = meta.pivot ?? [0, 0, 0], rest = mat4.create(); for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) rest[k * 4 + i] = a[k][i]; rest[12] = c[0]; rest[13] = c[1]; rest[14] = c[2]; return { meta, id: 0, rest, inv: mat4.invert(mat4.create(), rest), local: mat4.create(), follows: 0 }; });
+    if (m.morph) { uu[52] = m.morph.first ?? 0; uu[53] = m.morph.count ?? p.shape('morph_pos')[1]; u[54] = m.morph.scale; uu[55] = m.morph.angles.length; uu[56] = m.morph.grip?.first ?? 0; uu[57] = m.morph.grip?.count ?? 0; }
+    const nodes: Node[] = m.nodes.map(meta => { const a = meta.axes ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]], c = meta.pivot ?? [0, 0, 0], rest = mat4.create(); for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) rest[k * 4 + i] = a[k][i]; rest[12] = c[0]; rest[13] = c[1]; rest[14] = c[2]; return { meta, id: 0, rest, inv: mat4.invert(mat4.create(), rest), local: mat4.create() }; });
     for (const n of nodes) { n.id = this.nodes.length; this.nodes.push(n); if (n.id >= MAX_NODES) throw new Error('too many car nodes'); }
-    if (m.follow) { const a = nodes.find(n => n.meta.name === m.follow!.node), b = nodes.find(n => n.meta.name === m.follow!.target); if (a && b) a.follows = b.id + 1; }
     const uniform = bufferOf(d, u, U.UNIFORM), pad = (x: Uint8Array | null) => bufferOf(d, x ?? new Uint8Array(16), U.STORAGE), views = [base, nrm, orm].map(t => t.createView());
     const group = d.createBindGroup({ layout: this.setLayout, label: name, entries: [...views.map((resource, binding) => ({ binding, resource })), { binding: 3, resource: prt.createView({ dimension: '2d-array' }) }, { binding: 4, resource: ind.createView({ dimension: '2d-array' }) }, { binding: 5, resource: emit.createView() }, { binding: 6, resource: fill.createView() }, { binding: 7, resource: { buffer: uniform } }, { binding: 8, resource: { buffer: pad(mp) } }, { binding: 9, resource: { buffer: pad(mn) } }] });
     this.sets.set(name, { name, meta: m, vb: bufferOf(d, vb, U.VERTEX, name + ' vertices'), ib: bufferOf(d, ib, U.INDEX, name + ' indices'), group, nodes, morph: !!m.morph, uniform });
@@ -64,20 +64,14 @@ export class Car {
     }
   }
 
-  /** A paddle on the steering wheel: pulled by `angle` about its hinge, then turned with the wheel (rotation about the z axis of its frame). */
-  pull(name: string, angle: number, wheel: number) {
-    this.pose(name, 0, 0, wheel); if (Math.abs(angle) < 1e-4) return; const n = this.node(name), h = n?.meta.hinge; if (!n || !h) return; const l = Math.hypot(h.axis[0], h.axis[1], h.axis[2]), q = mat4.axisAngle(this.tmp, h.axis[0] / l, h.axis[1] / l, h.axis[2] / l, angle), [x, y, z] = h.point;
-    for (let k = 0; k < 3; k++) q[12 + k] = h.point[k] - (q[k] * x + q[4 + k] * y + q[8 + k] * z); mat4.copy(n.local, mat4.mul(this.tmp2, n.local, q));
-  }
-
   /** Matrices of all nodes to the graphics card, and the step of each node since the last frame (now -> then) for the anti-aliasing. */
   upload() {
     const f = this.nodeData; for (const n of this.nodes) {
       const o = n.id * NODE_FLOATS, parent = n.meta.parent ? this.node(n.meta.parent) : undefined, w = parent && parent !== n ? mat4.mul(this.tmp, parent.local, n.local) : n.local, was = this.prev.get(n.id) ?? mat4.copy(mat4.create(), w), st = mat4.mul(this.tmp2, was, mat4.invRigid(this.tmp2, w));
-      f.set([n.meta.lo[0], n.meta.lo[1], n.meta.lo[2], n.follows, n.meta.size[0], n.meta.size[1], n.meta.size[2], 0, w[0], w[4], w[8], w[12], w[1], w[5], w[9], w[13], w[2], w[6], w[10], w[14]], o);
+      f.set([n.meta.lo[0], n.meta.lo[1], n.meta.lo[2], 0, n.meta.size[0], n.meta.size[1], n.meta.size[2], 0, w[0], w[4], w[8], w[12], w[1], w[5], w[9], w[13], w[2], w[6], w[10], w[14]], o);
       f.set([st[0], st[4], st[8], st[12], st[1], st[5], st[9], st[13], st[2], st[6], st[10], st[14]], o + 20); this.prev.set(n.id, mat4.copy(was, w));
     }
-    this.gpu.queue.writeBuffer(this.nodeBuf, 0, f, 0, Math.max(1, this.nodes.length) * NODE_FLOATS);
+    const b = this.bones, was = this.bonesWas ?? b; for (let k = 0; k < BONES; k++) { const o = (MAX_NODES + k) * NODE_FLOATS + 8; f.set(b.subarray(k * 12, k * 12 + 12), o); f.set(was.subarray(k * 12, k * 12 + 12), o + 12); } (this.bonesWas ??= new Float32Array(b.length)).set(b); this.gpu.queue.writeBuffer(this.nodeBuf, 0, f);
   }
 
   private pipe(kind: string, formats: GPUTextureFormat[], o: { depthOnly?: boolean; blend?: boolean; frontFace?: GPUFrontFace }) {
@@ -92,7 +86,7 @@ export class Car {
     pass.setBindGroup(0, frame, offsets); pass.setBindGroup(1, group);
     for (const name of v.sets) {
       const s = this.sets.get(name); if (!s) continue; pass.setBindGroup(2, s.group); pass.setVertexBuffer(0, s.vb); pass.setIndexBuffer(s.ib, 'uint32'); const has = s.nodes.some(n => n.meta.draws.some(x => (x.lod ?? 0) === v.lod)), lod = has ? v.lod : 0;
-      for (const kind of v.kinds) { let set = false; for (const n of s.nodes) for (const x of n.meta.draws) { if ((kind === 'print' ? x.kind !== 'glass' : x.kind !== kind) || (x.lod ?? 0) !== lod || (v.hero && x.hero === 0) || (v.without && x.name === v.without)) continue; if (!set) { pass.setPipeline(this.pipe(kind, formats, { ...o, blend: kind === 'glass' })); set = true; } pass.drawIndexed(x.count, 1, x.first, 0, n.id | (((x.index ?? 0) & 255) << 8)); } }
+      for (const kind of v.kinds) { let set = false; for (const n of s.nodes) for (const x of n.meta.draws) { if ((kind === 'print' ? x.kind !== 'glass' : x.kind !== kind) || (x.lod ?? 0) !== lod || (v.hero && x.hero === 0) || v.without?.some(w => x.name?.startsWith(w))) continue; if (!set) { pass.setPipeline(this.pipe(kind, formats, { ...o, blend: kind === 'glass' })); set = true; } pass.drawIndexed(x.count, 1, x.first, 0, n.id | (((x.index ?? 0) & 255) << 8)); } }
     }
   }
 }

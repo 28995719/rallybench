@@ -30,6 +30,7 @@ Stack: TypeScript + WebGPU (WGSL), no engine, no framework. Vite for development
 | `pipeline/<part>` | offline scripts that make `public/assets/<part>` from the film scene | per part |
 | `public/assets/<part>` | finished data: `.pack`, `.avif`, audio | per part |
 | `test/*.html` | small test pages, one per module | everyone |
+| `test/*.test.ts` | checks that run in node, without a browser | everyone |
 | `tools/shot.mjs` | picture of a page from headless Chrome | shared |
 
 Every module owns its folders and does not reach into those of the others.

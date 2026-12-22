@@ -3,14 +3,18 @@ import { DEFAULT_SETTINGS, type Settings } from '../types';
 import { clamp } from './format';
 
 const KEY = 'trollvei84.settings';
+/** Graphics and sharpness follow from the measurement at the start until somebody chooses them. Before that they are not kept: a visit while the computer was busy would set them for good. The first version kept them with every other change (no `v` in the entry); of those only what the measurement cannot have chosen counts. */
+let own = false;
+export const chosen = () => own;
 
 /** Settings of the last visit, or the defaults. Unknown or damaged values are ignored. */
 export function loadSettings(): Settings {
   const s: any = { ...DEFAULT_SETTINGS };
-  try { const o = JSON.parse(localStorage.getItem(KEY) ?? '{}'); for (const r of ROWS) if (r.key in o && r.valid(o[r.key])) s[r.key] = o[r.key]; } catch { /* private window */ }
+  try { const o = JSON.parse(localStorage.getItem(KEY) ?? '{}'); own = o.v === 2 ? 'quality' in o : o.quality === 'ultra' || (o.maxPixels ?? 2560) !== 2560; for (const r of ROWS) if (r.key in o && r.valid(o[r.key]) && (own || (r.key !== 'quality' && r.key !== 'maxPixels'))) s[r.key] = o[r.key]; } catch { /* private window */ }
   return s;
 }
-export function saveSettings(s: Settings) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* private window */ } }
+/** before = what they were: tells whether somebody has just chosen the graphics or the sharpness */
+export function saveSettings(s: Settings, before = s) { own ||= s.quality !== before.quality || s.maxPixels !== before.maxPixels; const { quality, maxPixels, ...rest } = s; try { localStorage.setItem(KEY, JSON.stringify({ v: 2, ...(own ? s : rest) })); } catch { /* private window */ } }
 
 interface Base { key: keyof Settings; label: string; help: string; group?: string }
 export interface Choice extends Base { kind: 'choice'; options: [value: any, label: string][]; valid(v: any): boolean }

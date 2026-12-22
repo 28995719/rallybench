@@ -11,7 +11,7 @@ from in_see import WHEEL_C, TILT, NECK, spin
 HERO = dict(cabin=dict(body=185e3), driver=dict(hands=35e3, cloth=60e3, body=40e3, head=25e3, lead=3e3), wheel=dict(body=25e3))       # triangles in sight of the film camera with the head turned up to 40 degrees, per group of nodes (what is not named counts as body); about one per 2 or 3 pixels at 1080p
 FAR = dict(cabin=36e3, driver=19e3, wheel=4.5e3); CRUMB = dict(cabin=.1, driver=.03, wheel=.008); SIZE = dict(cabin=4096, driver=4096, wheel=2048)
 PIXEL = .35                                                                                   # how far a reduced surface may be off, in pixels of the film camera at 2560 px width
-MORPHS = ("cloth", "hands"); KIND = {"CAB_InstrumentGlass": "glass", "CAB_Water": "glass", "DRV_visor": "visor"}
+MORPHS = ("cloth", "gloves"); KIND = {"CAB_InstrumentGlass": "glass", "CAB_Water": "glass", "DRV_visor": "visor"}
 
 
 def oct_decode(e): x, y = e[..., 0], e[..., 1]; z = 1 - np.abs(x) - np.abs(y); t = np.maximum(-z, 0); n = np.stack([x - np.where(x >= 0, t, -t), y - np.where(y >= 0, t, -t), z], -1); return n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-9)
@@ -132,26 +132,54 @@ def tangents(P, N, uv, T, n):
     A -= N * (A * N).sum(1, keepdims=True); l = np.linalg.norm(A, axis=1, keepdims=True); alt = np.cross(N, np.where(np.abs(N[:, 2:3]) < .9, (0, 0, 1), (1, 0, 0))); A = np.where(l > 1e-12, A / np.maximum(l, 1e-20), alt / np.maximum(np.linalg.norm(alt, axis=1, keepdims=True), 1e-20)); return A, np.where((np.cross(N, A) * B).sum(1) >= 0, 1, -1)
 
 
-ORDER = dict(cabin=("body", "shifter", "handbrake"), driver=("cloth", "hands", "body", "head", "lead"), wheel=("body", "hands", "paddle_l", "paddle_r"))
+ORDER = dict(cabin=("body", "shifter", "handbrake", "pedal_clutch", "pedal_brake", "pedal_gas"), driver=("cloth", "gloves", "body", "head", "lead"), wheel=("body", "hands", "paddle_l", "paddle_r"))
+PEDALS = {p + e: "pedal_" + n for p, q in (("ped_arm", 0), ("ped_hub", 0), ("ped_rod", 0)) for n, e in (("clutch", ""), ("brake", ".001"), ("gas", ".002"))} | {"ped_" + n: "pedal_" + n for n in ("clutch", "brake", "gas")}
+def node_of(s, o): return PEDALS.get(o["name"], o["node"]) if s == "cabin" else {"hands": "gloves"}.get(o["node"], o["node"]) if s == "driver" else o["node"]      # the gloves of the driver belong to his arms, not to the steering wheel
 KEEP = dict(prtScale=None, indScale=None, fillScale=None, emitScale=None)
 NORMALS = "The light maps (prt, ind, fill) are baked for the smooth surface: normal of the original mesh, WITHOUT the bump of the material. The bump and the shape that was lost with the triangles are in A_nrm. Frame: N = normalize(n), T = normalize(t - N*dot(N,t)), B = cross(N,T)*handedness, n = normalize(T*x + B*y + N*z), x,y = 2*rg-1."
 
 
 def frames(s):
     W, E = node_frames(); w = WHEEL_C.tolist(); W3 = np.array(W).T                                 # W: list of columns
-    return {"body": ([0, 0, 0], E, None), "cloth": ([0, 0, 0], E, None), "lead": ([0, 0, 0], E, None), "hands": (w, W, None), "head": (NECK.tolist(), E, None), "shifter": ([0, .155, .432], E, None), "handbrake": ([-.076, .135, .442], E, None),
+    return {"body": ([0, 0, 0], E, None), "cloth": ([0, 0, 0], E, None), "gloves": ([0, 0, 0], E, None), "lead": ([0, 0, 0], E, None), "hands": (w, W, None), "head": (NECK.tolist(), E, None), "shifter": ([0, .155, .432], E, None), "handbrake": ([-.076, .135, .442], E, None), **{"pedal_" + n: ([x, .640, .256], E, None) for n, x in (("clutch", -.468), ("brake", -.372), ("gas", -.280))},
             "paddle_l": (w, W, None), "paddle_r": (w, W, None)}                                      # the paddles turn with the wheel like the hands; HINGE = axis on which they could be pulled
+
+
+RIM = dict(held=(-38, 36), free=(((42, 82), -44), ((-78, -40), 38)))                                # degrees on the rim, 0 = to the right, 90 = up: where the shadow of the right hand lies; two pieces of the rim without spoke and mark, and how far they have to be turned to get there
+def copies(s, r, objs, names, fi, fo):
+    """Surfaces that come into sight only when the right hand leaves the steering wheel -> [(label, lod, triangles, objects)], new points at the end of r; and which triangles of the rim give way to them (near, far)."""
+    if s == "driver":
+        z = np.load(f"{OUT}/body.npz"); d = np.load(f"{OUT}/src_driver.npz"); T, uv = z["palm"], z["palm_uv"]; k, first, inv = np.unique(T, return_index=True, return_inverse=True); n = len(r["vp"]); g = smooth_normals(d["P"].astype("f8"), d["T"][d["OBJ"] == names.tolist().index("GLOVE_R")].astype("i8"))[k]
+        for a, x in (("vp", d["P"][k]), ("vn", g.astype("f4")), ("uv", uv.reshape(-1, 2)[first]), ("src", k), ("vobj", np.full(len(k), names.tolist().index("GLOVE_R")))): r[a] = np.concatenate([r[a], x.astype(r[a].dtype)])
+        t = (inv.reshape(-1, 3) + n).astype("u4"); o = np.full(len(t), names.tolist().index("GLOVE_R")); out = [("palm", 0, t, o), ("palm", 1, t, o)]; p = f"{OUT}/patch.npz"
+        if os.path.exists(p):
+            z = np.load(p); n = len(r["vp"]); q = z["tri"][:, 0]; vobj = np.empty(len(z["src"]), "i4"); vobj[z["tri"].ravel()] = np.repeat(z["obj"], 3)
+            for a, x in (("vp", d["P"][z["src"]]), ("vn", z["nrm"]), ("uv", z["uv"]), ("src", z["src"]), ("vobj", vobj)): r[a] = np.concatenate([r[a], x.astype(r[a].dtype)])
+            nd = np.array([node_of(s, x) for x in objs])[z["obj"]]; out += [(f"patch", 0, (z["tri"][nd == x] + n).astype("u4"), z["obj"][nd == x]) for x in sorted(set(nd))]
+        return out, None, None
+    if s != "wheel": return [], None, None
+    W = np.array(node_frames()[0]); on = np.isin(names, ("Rim", "Stitching", "Stitching.in")); out = []; vp = r["vp"].copy()
+    def angle(T): c = (vp[T].mean(1) - WHEEL_C) @ W.T; return np.degrees(np.arctan2(c[:, 1], c[:, 0]))
+    def held(T, O): a = angle(T); return on[O] & (a > RIM["held"][0]) & (a < RIM["held"][1])
+    for (a, b), turn in RIM["free"]:
+        sel = [(lod, T[k], O[k]) for lod, T, O in ((0, r["tri"], r["obj"]), (1, fi, fo)) for k in [on[O] & (angle(T) > a - 3) & (angle(T) < b + 3)]]; u = np.unique(np.concatenate([x[1].ravel() for x in sel])); n = len(r["vp"]); c_, s_ = math.cos(math.radians(turn)), math.sin(math.radians(turn)); R = W.T @ np.array([[c_, -s_, 0], [s_, c_, 0], [0, 0, 1]]) @ W
+        for q, x in (("vp", (vp[u] - WHEEL_C) @ R.T + WHEEL_C), ("vn", r["vn"][u] @ R.T), ("uv", r["uv"][u]), ("src", r["src"][u]), ("vobj", r["vobj"][u])): r[q] = np.concatenate([r[q], x.astype(r[q].dtype)])
+        out += [("rim_free", lod, (np.searchsorted(u, T) + n).astype("u4"), O) for lod, T, O in sel if len(T)]
+    return out, held(r["tri"], r["obj"]), held(fi, fo)
 
 
 def build(s):
     """Vertex and index buffers in the format of ASSETS.md -> raw pack and the frame data for the normal map."""
-    r = np.load(f"{OUT}/red_{s}.npz"); fi, fo, fk = far(s); src = json.load(open(f"{OUT}/src_{s}.json")); objs = src["objects"]; node = np.array([o["node"] for o in objs]); names = np.array([o["name"] for o in objs]); ri, ro, rk_, rf = r["tri"], r["obj"], r["kind"], r["flag"]; hero = (rf & 3 > 0).astype(int); d = np.load(f"{OUT}/src_{s}.npz")
-    T, meta_draws, nodes = [], [], []; F = frames(s); vo = r["vobj"]; vn_ = node[vo]
+    r = dict(np.load(f"{OUT}/red_{s}.npz")); fi, fo, fk = far(s); src = json.load(open(f"{OUT}/src_{s}.json")); objs = src["objects"]; node = np.array([node_of(s, o) for o in objs]); names = np.array([o["name"] for o in objs]); long = lambda t, o: np.char.startswith(names[o], "GLOVE") & (np.linalg.norm(r["vp"][t] - r["vp"][np.roll(t, 1, 1)], axis=2).max(1) > .08)      # a few triangles of the glove straps run right through the hand: they would stick out when it opens
+    stay = ~long(r["tri"], r["obj"]); r.update({k: r[k][stay] for k in ("tri", "obj", "kind", "flag", "mat")}); stay = ~long(fi, fo); fi, fo, fk = fi[stay], fo[stay], fk[stay]; ri, ro, rk_, rf = r["tri"], r["obj"], r["kind"], r["flag"]; hero = (rf & 3 > 0).astype(int); d = np.load(f"{OUT}/src_{s}.npz")
+    more, h0, h1 = copies(s, r, objs, names, fi, fo); T, extra, nodes = [], [], []; F = frames(s); vo = r["vobj"]; vn_ = node[vo]; none = lambda t, h: np.where(h, "rim_held", "") if h is not None else np.full(len(t), "", "U8")
     for nd in ORDER[s]:
-        dr = []; L = [(ri[(node[ro] == nd)], ro[node[ro] == nd], rk_[node[ro] == nd], hero[node[ro] == nd], 0), (fi[node[fo] == nd], fo[node[fo] == nd], fk[node[fo] == nd], np.zeros(int((node[fo] == nd).sum()), int), 1)]
-        for t, o, k, h, lod in L:
+        dr = []; L = [(ri[(node[ro] == nd)], ro[node[ro] == nd], rk_[node[ro] == nd], hero[node[ro] == nd], 0, none(ri, h0)[node[ro] == nd]), (fi[node[fo] == nd], fo[node[fo] == nd], fk[node[fo] == nd], np.zeros(int((node[fo] == nd).sum()), int), 1, none(fi, h1)[node[fo] == nd])]
+        for label in sorted({x[0] for x in more if node[x[3][0]] == nd}):
+            for lod in sorted({x[1] for x in more if x[0] == label}): q = [x for x in more if x[0] == label and x[1] == lod and node[x[3][0]] == nd]; t, o = np.concatenate([x[2] for x in q]), np.concatenate([x[3] for x in q]); L.append((t, o, np.full(len(t), "opaque"), np.ones(len(t), int), lod, np.full(len(t), label)))
+        for t, o, k, h, lod, lab in L:
             if not len(t): continue
-            sub = np.where(k == "led", names[o], k); sub = np.where(k == "glass", np.where(np.char.startswith(names[o], "drops"), "drops", "trip_glass"), sub)
+            sub = np.where(k == "led", names[o], k); sub = np.where(k == "glass", np.where(np.char.startswith(names[o], "drops"), "drops", "trip_glass"), sub); sub = np.where(lab != "", lab, sub)
             for kd, sb in sorted({(a, b) for a, b in zip(k.tolist(), sub.tolist())}, key=lambda x: (["opaque", "visor", "screen", "led", "glass"].index(x[0]), x[1])):
                 m = (k == kd) & (sub == sb)
                 for hh in ((1, 0) if kd == "opaque" and not lod else (None,)):
@@ -159,27 +187,24 @@ def build(s):
                     if not q.any(): continue
                     e = dict(kind=kd, first=sum(len(x) for x in T) * 3, count=int(q.sum()) * 3, hero=int(hh if hh is not None else h[q].any()), lod=lod, name=f"{nd}_{sb}" + ("_far" if lod else "" if hh != 0 else "_rest"))
                     if kd == "led": e["index"] = int(sb[3:].split(".")[0])
-                    dr.append(e); T.append(t[q])
+                    dr.append(e); T.append(t[q]); extra.append(np.full(int(q.sum()), sb in ("palm", "patch", "rim_free")))
         nodes.append([nd, dr])
-    T = np.concatenate(T); rank = {n: i for i, n in enumerate(ORDER[s])}
+    T = np.concatenate(T); extra = np.concatenate(extra); rank = {n: i for i, n in enumerate(ORDER[s])}
     # order inside every draw: neighbours in space next to each other (cache, compression); points in order of use, node by node
     f0 = 0
     for nd, dr in nodes:
         for e in dr: a, b = e["first"] // 3, (e["first"] + e["count"]) // 3; c = r["vp"][T[a:b]].mean(1); T[a:b] = T[a:b][morton(c)]
-    flat = T.ravel(); used, first = np.unique(flat, return_index=True); o = np.lexsort((first, np.array([rank[x] for x in vn_[used]]))); used = used[o]; new = np.full(len(r["vp"]), -1, "i8"); new[used] = np.arange(len(used)); T = new[T].astype("u4"); P, N, uv = r["vp"][used].astype("f8"), r["vn"][used].astype("f8"), r["uv"][used].astype("f8"); vnode = vn_[used]; l = np.linalg.norm(N, axis=1, keepdims=True); bad = l[:, 0] < .5; N /= np.maximum(l, 1e-9)
+    flat = T.ravel(); used, first = np.unique(flat, return_index=True); o = np.lexsort((first, np.char.startswith(names[vo[used]], "GLOVE_R"), np.array([rank[x] for x in vn_[used]]))); used = used[o]; new = np.full(len(r["vp"]), -1, "i8"); new[used] = np.arange(len(used)); T = new[T].astype("u4"); P, N, uv = r["vp"][used].astype("f8"), r["vn"][used].astype("f8"), r["uv"][used].astype("f8"); vnode = vn_[used]; l = np.linalg.norm(N, axis=1, keepdims=True); bad = l[:, 0] < .5; N /= np.maximum(l, 1e-9)
     if bad.any(): g = np.zeros_like(N); fn = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]); [np.add.at(g, T[:, k], fn) for k in range(3)]; N[bad] = (g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-20))[bad]          # a point in a fold whose normals cancel: normal of its triangles
     near = np.zeros(len(T), bool); [near.__setitem__(slice(e["first"] // 3, (e["first"] + e["count"]) // 3), True) for _, dr in nodes for e in dr if not e["lod"]]; TT, H = tangents(P, N, uv, T[near], len(P))
-    lost = np.setdiff1d(np.arange(len(P)), T[near]);                                                       # points that only the far version uses do not exist: it is made of points of the near one
-    assert not len(lost), len(lost)
+    lost = np.setdiff1d(np.arange(len(P)), T[near])                                                        # the far version is made of points of the near one, except in the pieces that are copied
+    if len(lost): assert np.isin(lost, T[~near & extra]).all(), len(lost); T2, H2 = tangents(P, N, uv, T[~near], len(P)); TT[lost], H[lost] = T2[lost], H2[lost]
     vb = np.zeros((len(P), 20), "u1"); q8 = np.round(PK.oct_encode(TT) * 127).astype("i1"); qn = np.round(PK.oct_encode(N) * 32767).astype("i2"); pos = np.zeros((len(P), 4), "u2"); mn = []; W, _ = node_frames()
     for nd, dr in nodes:
         k = vnode == nd; lo, hi = P[k].min(0), P[k].max(0); size = np.maximum(hi - lo, 1e-4); pos[k, :3] = np.round((P[k] - lo) / size * 65535); pv, ax, par = F[nd]; mn.append(dict(name=nd, parent=par, lo=[round(float(x), 6) for x in lo], size=[round(float(x), 6) for x in size], pivot=[round(float(x), 6) for x in pv], axes=[[round(float(x), 6) for x in c] for c in ax], verts=[int(np.flatnonzero(k)[0]), int(k.sum())], draws=dr))
         if nd.startswith("paddle"): mn[-1]["hinge"] = dict(point=[round(float(x), 6) for x in WHEEL_C + np.array(W).T @ np.array((-.030 if nd == "paddle_l" else .030, 0, -.0285))], axis=[round(float(x), 6) for x in W[1]], note="pulled towards the driver: a few degrees about this axis, before the turn of the wheel")
     if s == "driver":
-        fw = np.zeros(len(d["P"]), "f4")
-        for ob in objs:
-            if "follow_" + ob["name"] in d.files: fw[ob["vfirst"]:ob["vfirst"] + ob["vcount"]] = d["follow_" + ob["name"]]
-        pos[:, 3] = np.round(fw[r["src"][used]] * 65535)
+        z = np.load(f"{OUT}/body.npz"); pos[:, 3] = z["code"][r["src"][used]]                               # which bone moves the point (in_body.py)
     uvq = np.round(np.clip(uv, 0, 1) * 65535).astype("u2"); scr = np.isin(np.arange(len(P)), np.unique(T[np.concatenate([np.arange(e["first"] // 3, (e["first"] + e["count"]) // 3) for _, dr in nodes for e in dr if e["kind"] == "screen"] or [np.zeros(0, int)])]))
     if scr.any():                                                                             # the display: 0..1 over the visible opening
         ob = next(o for o in objs if o["name"].startswith("DispGlass")); M = np.linalg.inv(np.array(ob["matrix"])); l = P[scr] @ M[:3, :3].T + M[:3, 3]; uvq[scr] = np.round(np.clip(np.stack([(l[:, 0] + .044) / .088, 1 - (l[:, 1] + .0042 + .02225) / .0445], 1), 0, 1) * 65535)
@@ -187,17 +212,21 @@ def build(s):
     arr = dict(vb=vb, ib=T.astype("u4").reshape(-1)); hints = dict(vb="vertex", ib="index"); meta = dict(set=s, nodes=mn, normals=NORMALS, atlas=SIZE[s], triangles={"0": int(near.sum()), "1": int((~near).sum())})
     if s == "driver":
         k = np.isin(vnode, MORPHS); n = int(k.sum()); assert k[:n].all(); at = np.full(len(d["P"]), -1, "i8"); at[d["M_i"]] = np.arange(len(d["M_i"])); v = r["src"][used[:n]]; mv = at[v]; assert (mv >= 0).all(), "a point without pose"
-        M, Mi, ang = d["M"], d["M_i"], src["angles"]; off = M[:, mv] - P[:n][None]; sc = max(5e-5, float(np.abs(off).max() / 32767)); mp = np.zeros((len(ang), n, 4), "i2"); mp[..., :3] = np.round(off / sc); mnn = np.zeros((len(ang), n, 2), "i1"); keep = np.isin(d["OBJ"], [i for i, o in enumerate(objs) if o["node"] in MORPHS]) & (at[d["T"][:, 0]] >= 0); tl = at[d["T"][keep]]; n0 = smooth_normals(M[ang.index(0)].astype("f8"), tl)[mv]
-        for i in range(len(ang)):
-            n1 = smooth_normals(M[i].astype("f8"), tl)[mv]; ax = np.cross(n0, n1); c = (n0 * n1).sum(1, keepdims=True); R = N[:n] * c + np.cross(ax, N[:n]) + ax * ((ax * N[:n]).sum(1, keepdims=True) / np.maximum(1 + c, 1e-3)); mnn[i] = np.round(PK.oct_encode(R / np.maximum(np.linalg.norm(R, axis=1, keepdims=True), 1e-12)) * 31.75) * 4          # steps of 4: a third of the download, not visible under the normal map
-        arr["morph_pos"] = mp.reshape(-1, 4); arr["morph_nrm"] = mnn.reshape(-1, 2); hints["morph_pos"] = "vertex"; meta["morph"] = dict(nodes=list(MORPHS), angles=ang, scale=sc, first=0, count=n, note="arrays are flat: [angle * count + vertex]; turn the rest tangent like the normal"); log("morph", n, "points", len(ang), "angles, scale %.2e m" % sc)
-        meta["visor"] = VISOR; meta["follow"] = dict(node="lead", target="head", note="bytes 6-7 of a vertex (unorm16) = share of the head's movement: pos = mix(pos, head * pos, w)")
+        M, ang = z["rest"], src["angles"]; ob_ = np.array([node_of(s, o) in MORPHS for o in objs]); keep = ob_[d["OBJ"]] & (at[d["T"][:, 0]] >= 0); tl = at[d["T"][keep]]; n0 = smooth_normals(M[ang.index(0)].astype("f8"), tl)[mv]
+        g = np.flatnonzero(np.char.startswith(names[vo[used[:n]]], "GLOVE_R")); assert g[-1] == n - 1 and len(g) == n - g[0]; hand = np.arange(n) >= g[0]; layers = [(M[i], np.ones(n, bool)) for i in range(len(ang))]                                                                         # all points in 23 steering shapes, then the right glove in its three other shapes
+        for x in z["extra"]: q = M[ang.index(0)].copy(); q[at[z["right"]]] = x; layers.append((q, hand))
+        sc = max(5e-5, max(float(np.abs(q[mv] - P[:n]).max()) for q, _ in layers) / 32767); mp, mnn = [], []
+        for q, w in layers:
+            n1 = smooth_normals(q.astype("f8"), tl)[mv]; ax = np.cross(n0, n1); c = (n0 * n1).sum(1, keepdims=True); R = N[:n] * c + np.cross(ax, N[:n]) + ax * ((ax * N[:n]).sum(1, keepdims=True) / np.maximum(1 + c, 1e-3)); mnn.append((np.round(PK.oct_encode(R / np.maximum(np.linalg.norm(R, axis=1, keepdims=True), 1e-12)) * 31.75) * 4).astype("i1")[w])          # steps of 4: a third of the download, not visible under the normal map
+            mp.append(np.concatenate([np.round((q[mv] - P[:n]) / sc), np.zeros((n, 1))], 1).astype("i2")[w])
+        arr["morph_pos"] = np.concatenate(mp); arr["morph_nrm"] = np.concatenate(mnn); hints["morph_pos"] = "vertex"; meta["morph"] = dict(nodes=list(MORPHS), angles=ang, scale=sc, first=0, count=n, grip=dict(first=int(g[0]), count=len(g), shapes=["open", "lever", "handbrake"]), note="arrays are flat: [angle * count + vertex], behind them [angles * count + shape * grip.count + vertex - grip.first]; shapes are in the pose of the straight wheel, the bones come after them; turn the rest tangent like the normal"); log("morph", n, "points", len(ang), "angles, right glove", len(g), "points, scale %.2e m" % sc)
+        meta["visor"] = VISOR; meta["body"] = json.load(open(f"{OUT}/body.json")); meta["bones"] = "bytes 6-7 of a vertex (unorm16): chain * 8192 + place on it * 1024 (0 = not moved by a bone); place 2.3 = 70 % bone 2, 30 % bone 3. Chains: 1 right arm, 2 left arm, 3 right leg, 4 left leg, 5 neck (src/render/body.ts)"
     if s == "wheel":
         ob = next(o for o in objs if o["name"].startswith("DispGlass")); M = np.array(ob["matrix"]); c = M[:3, :3] @ np.array((0, -.0042, .0010)) + M[:3, 3]; meta["screen"] = dict(center=c.round(6).tolist(), right=M[:3, 0].round(6).tolist(), up=M[:3, 1].round(6).tolist(), size=[.088, .0445], film=FILM_SCREEN); meta["leds"] = LEDS
     if s == "cabin":
         h = f"{OUT}/hull.npz"
         if os.path.exists(h): z = np.load(h); arr["occ_vb"] = z["v"].astype("f4"); arr["occ_ib"] = z["i"].reshape(-1).astype("u4" if len(z["v"]) > 65535 else "u2")
-    np.savez(f"{OUT}/frame_{s}.npz", tri=T[near], uv=uv.astype("f4"), nrm=qn, tan=q8, hand=H.astype("i1"), screen=scr); sc = f"{OUT}/scales_{s}.json"
+    np.savez(f"{OUT}/frame_{s}.npz", tri=T[near & ~extra], uv=uv.astype("f4"), nrm=qn, tan=q8, hand=H.astype("i1"), screen=scr); sc = f"{OUT}/scales_{s}.json"
     if os.path.exists(sc): meta.update(json.load(open(sc)))
     raw = f"{OUT}/{s}.raw.pack"; PK.write_pack(raw, meta, arr, hints); tmp = f"{PUB}/.{s}.tmp"; os.makedirs(PUB, exist_ok=True); print(subprocess.run(["node", os.path.join(I.GAME, "pipeline", "lib", "squeeze.mjs"), raw, tmp], check=True, capture_output=True, text=True, cwd=I.GAME).stdout.strip()); os.replace(tmp, f"{PUB}/{s}.pack"); os.remove(raw)
     log(s, len(P), "points", meta["triangles"], [(n["name"], len(n["draws"])) for n in mn])

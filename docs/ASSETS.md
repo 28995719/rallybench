@@ -17,7 +17,7 @@ One *set* = one `.pack` + its atlas pictures. Sets: `cabin`, `driver`, `wheel`, 
 * `vb` u8 `[verts, 20]`, hint vertex:
   | bytes | type | content |
   | --- | --- | --- |
-  | 0–7 | unorm16x4 | xyz inside the box of its node (`pos = lo + size · v`), w = free (0) |
+  | 0–7 | unorm16x4 | xyz inside the box of its node (`pos = lo + size · v`), w = bone (driver only): chain · 8192 + place · 1024, 0 = moves with its node |
   | 8–11 | snorm16x2 | normal, oct16, car space of the rest pose |
   | 12–15 | snorm8x4 | tangent oct8 (xy), handedness ±1 (z), free (w) |
   | 16–19 | unorm16x2 | atlas uv, v = 0 at the top of the picture |
@@ -26,7 +26,8 @@ One *set* = one `.pack` + its atlas pictures. Sets: `cabin`, `driver`, `wheel`, 
 * `draws`: `{kind, first, count, hero, name}`: `first`/`count` in indices. `kind`:
   `opaque` | `glass` (see-through pane, `meta` says which window) | `visor` | `screen` (the display, uv 0…1 over the visible screen) | `led` (`index` 0…9) | `emissive` (`color`, `strength`) | `cutout`.
   `hero` = 1 if any of it can be seen from the hero camera or by turning the head ±40° there. Opaque triangles of one node are sorted so that all `hero` ones come first.
-* Optional morphs: `meta.morph = {node names, angles:[…degrees], scale}`, `morph_pos` i16 `[angles, verts of these nodes, 4]` (offset from the rest pose in units of `scale`, w unused), `morph_nrm` i8 `[angles, verts, 2]` oct8.
+* Optional morphs: `meta.morph = {nodes:[names], angles:[…degrees], scale, first, count, grip:{first, count, shapes}}`, `morph_pos` i16 `[rows, 4]` (offset from the rest pose in units of `scale`, w unused), `morph_nrm` i8 `[rows, 2]` oct8. Row = `angle · count + vertex − first`; behind these `angles · count` rows come the shapes of the right glove off the steering wheel (`grip.shapes` = open, lever, handbrake): `angles · count + shape · grip.count + vertex − grip.first`. All shapes are in the pose of the straight wheel, the bones come after them.
+* Bones of the driver: place 2.3 = 70 % bone 2 and 30 % bone 3 of the chain. Chains of 8 bones: 1 right arm, 2 left arm, 3 right leg, 4 left leg, 5 neck (`meta.bones` says it too). `meta.body` = numbers of the skeleton: joints and lengths, the hand on the rim for every steering angle, on the gear lever and on the handbrake, legs; right arm only, the left one is its mirror image at the opposite steering angle. What the bones do comes from `src/render/body.ts`.
 * `occ_vb` f32 `[n, 3]`, `occ_ib` u16/u32: (cabin only) occluder hull: at most 6000 triangles, everywhere *inside* the silhouettes of the opaque parts by at least 5 mm, windows open.
 
 **Atlas pictures of a set** (`A` = `cabin`, `driver`, …)
