@@ -107,10 +107,10 @@ def make(w):
     W = k(262, .6); y = H - 178; fig('1', W, [stem(W - w), poly((W - w, H), (W - a, H), (W - w, H - w * 1.1), (0, y - w * .52), (0, y + w * .52))], -14)
     W = k(478); r = (W - w) / 2 - 2; cx, cy, f = a + r + 2, H + o - a - r, w * .7; h, L = tangent(f, 0, cx, cy, r, 1); fig('2', W, [line(on(cx, cy, r, 163, -1).r(r, 73 - h + 180).f(L), None, 0), rect(w, 0, W, w)])
     W = k(490); y, t = H * .53, 152; r, q = (H + o - a - y) / 2, (y + o - a) / 2; u, v, e = W - 16 - a - r, W - a - q, W * .3; fig('3', W, [line(on(u - 30, H + o - a - r, r, t, -1).r(r, t - 90).f(30).r(r, 180).f(u - e)), line(Pen(e, y, 0).f(v - e).r(q, 180).f(34).r(q, t - 92))])
-    W = k(524); x, y = W - w - 86, H * .245; c = level(x + w, H - y, w * .95); fig('4', W, [stem(x), bar(y, 0, W), leg(0, y - a, x + w - c, H, c)], 4)
-    W = k(480); r = W / 2 - a - 2; cx, cy, t, x = W - a - r, a + r - o, 116, 30; L = (cx + r * cosd(t) - x) / sind(t); q = on(cx, cy, r, t, -1); q = Pen(x, q.p[1] - L * -cosd(t), t - 90).f(L).r(r, t + 142); fig('5', W, [bar(H - a, x, W - 26), stem(x, cy + r * sind(t) + L * cosd(t), H), line(q, 90)])
+    W = k(536); x, y = W - w - 66, H * .262; c = level(x + w, H - y - a, w * .95); fig('4', W, [stem(x), bar(y, 0, W), leg(0, y + a, x + w - c, H, c)])
+    W = k(480); r = W / 2 - a - 2; cx, cy, x = W - a - r, a + r - o, 34; fig('5', W, [bar(H - a, x, W - 26), stem(x, cy + r, H), line(Pen(x, cy + r, 0).f(cx - x).r(r, 236), 90)])
     W = k(496); r = (W - w) / 2; cy = a + r - o; h, L = tangent(W * .7, H, W / 2, cy, r, 1); six = [ring(0, -o, W, W - o), line(Pen(W * .7, H, h).f(L), 0)]; fig('6', W, six, 2); fig('9', W, [turn(q, W, H) for q in six], -2)
-    W = k(470); c = level(W - 78, H, w * .98); fig('7', W, [bar(H - a, 0, W), leg(78, 0, W - c, H, c)], 4)
+    W = k(474); f = 84; c = level(W - f, H - w, w * .98); fig('7', W, [bar(H - a, 0, W), leg(f, 0, W - c, H - w, c)], 4)
     W = k(500); y = H * .535; fig('8', W, [ring(0, -o, W, y + a), ring(20, y - a, W - 20, H + o)])
 
     # ---------------------------------------------------------------- marks

@@ -224,9 +224,8 @@
 .card .rows > .th { height: .46rem; padding-top: .06rem; }
 .card .name { font-size: .3rem; font-weight: 700; }
 .card .name small { margin: .04rem 0 0 .16rem; }
-/* every figure has its box on the form, the stamp does not always hit the middle */
+/* every figure has its box on the form */
 .fig { width: .4rem; height: .54rem; margin-right: calc(-1 * var(--hair)); display: flex; align-items: center; justify-content: center; border: var(--hair) solid var(--line); font-size: .44rem; line-height: 1; }
-.fig b { transform: translate(calc(var(--dx, 0) * .012rem), calc(var(--dy, 0) * .012rem)) rotate(calc(var(--dx, 0) * .8deg)); }
 .pt { width: .2rem; text-align: center; font-size: .38rem; font-weight: 700; }
 .card .diff, .card .time > .inked { font-size: .32rem; }
 .card .rows > .total { height: 1.06rem; border-bottom: .04rem solid; }

@@ -87,7 +87,7 @@ const head = (left: string, line: string | Node, right: Node) => h('header', '',
 const inked = <E extends HTMLElement>(e: E, n: number): E => { e.classList.add('inked'); e.style.setProperty('--n', String(n)); return e; };
 /** A stamped time: the form has a box for every figure, colon and point are printed. */
 function figures(t: string, n: number): Node[] {
-  return [...t].map((c, i) => { if (!/\d/.test(c)) return h('span', 'pt', c); const b = inked(h('b', '', c), n), k = (i * 7 + n * 5) % 25; b.style.setProperty('--dx', String(k % 5 - 2)); b.style.setProperty('--dy', String((k * 3 >> 2) % 5 - 2)); return h('span', 'fig', b); });
+  return [...t].map(c => { if (!/\d/.test(c)) return h('span', 'pt', c); return h('span', 'fig', inked(h('b', '', c), n)); });
 }
 
 /** world(): fills in the place in the table of the world as soon as it is known, null = the table cannot be reached. known = the driver's best run is another one. */

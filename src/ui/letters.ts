@@ -27,7 +27,7 @@ export class Letters {
   private paint() {
     const a = this.list, f = this.input, empty = !f.value, show = empty && !this.on ? places(this.neutral) : a, cur = this.on ? this.at : Math.min(NAME_MAX - 1, places(f.value.slice(0, f.selectionStart ?? 0)).length), full = !this.on && a.length === NAME_MAX && (f.selectionStart ?? 0) >= f.value.length;
     this.el.classList.toggle('pale', empty && !this.on); this.el.classList.toggle('turn', this.on);
-    this.boxes.forEach((b, i) => { const c = show[i] ?? ''; if (b.textContent !== c) { const t = h('b', 'inked', c), k = (i * 7 + 3) % 25; t.style.setProperty('--dx', String(k % 5 - 2)); t.style.setProperty('--dy', String((k * 3 >> 2) % 5 - 2)); t.style.setProperty('--n', String(i)); b.replaceChildren(...c ? [t] : []); } b.classList.toggle('at', i === cur); b.classList.toggle('end', i === cur && full); });
+    this.boxes.forEach((b, i) => { const c = show[i] ?? ''; if (b.textContent !== c) { const t = h('b', 'inked', c); t.style.setProperty('--n', String(i)); b.replaceChildren(...c ? [t] : []); } b.classList.toggle('at', i === cur); b.classList.toggle('end', i === cur && full); });
     if (this.on) this.wheel.style.transform = `translateX(${this.boxes[cur].offsetLeft}px)`; this.changed();
   }
 
