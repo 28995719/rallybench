@@ -1,0 +1,540 @@
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+new file mode 100644
+index 0000000..5666375
+--- /dev/null
++++ b/docs/sandbox.md
+@@ -0,0 +1,7 @@
++# Sandbox
++
++Choose **Sandbox** from the main menu to drive the forest without a clock or checkpoints. Use the usual driving controls. Press **R** or choose **Reset sandbox** from the pause menu to restore the car and scenery.
++
++Trees can fall after sufficiently fast impacts. Fallen trunks use an approximate collision shape. Fences, posts and signs use the existing breakable-prop system. Vehicle damage uses the existing damage renderer.
++
++The sandbox uses the original stage's baked terrain. Driving outside its supported corridor returns the car to the starting area. Large boulders remain fixed.
+diff --git a/src/app/app.ts b/src/app/app.ts
+index dce27ba..3bae988 100644
+--- a/src/app/app.ts
++++ b/src/app/app.ts
+@@ -37,7 +37,7 @@ export class App {
+   constructor(readonly canvas: HTMLCanvasElement, readonly p: Params) {
+     this.settings = p.ui && !p.test ? loadSettings() : { ...DEFAULT_SETTINGS }; if (p.quality) this.settings.quality = p.quality; if (p.grain !== null) this.settings.grain = p.grain;
+     canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;display:block;touch-action:none;outline:none';
+-    if (p.ui) this.ui = new UI(document.body, this.settings, { start: () => this.go(() => this.game?.start()), restart: () => this.go(() => this.game?.restart()), resume: () => this.go(() => this.game?.resume()), menu: () => this.game?.toMenu(), replay: () => this.game?.replay(), settings: s => this.use(s), fullscreen: () => this.fullscreen() }, { test: p.test || undefined });
++    if (p.ui) this.ui = new UI(document.body, this.settings, { sandbox: () => this.go(() => { this.game?.startSandbox(); if (this.game) { this.scene.parts.get('props')?.reset?.(); this.scene.restart(this.game); } }), start: () => this.go(() => this.game?.start()), restart: () => this.go(() => { this.game?.restart(); if (this.game?.sandbox) { this.scene.parts.get('props')?.reset?.(); this.scene.restart(this.game); } }), resume: () => this.go(() => this.game?.resume()), menu: () => this.game?.toMenu(), replay: () => this.game?.replay(), settings: s => this.use(s), fullscreen: () => this.fullscreen() }, { test: p.test || undefined });
+   }
+ 
+   // ---------------------------------------------------------------- start
+diff --git a/src/app/frame.ts b/src/app/frame.ts
+index e01065f..600f0de 100644
+--- a/src/app/frame.ts
++++ b/src/app/frame.ts
+@@ -54,7 +54,7 @@ export class RoadPlane {
+ }
+ 
+ /** What a picture needs from the game; `view` is that of src/game/cameras.ts. */
+-export interface Moment { car: CarState; events: readonly CarEvent[]; weather: Weather; view: { mode: CameraMode; matrix: ArrayLike<number>; fov: number; inCar: ArrayLike<number> | null; car: ArrayLike<number>; cut: boolean; shot?: string }; damage?: DamageNow | null }
++export interface Moment { worldRevision?: number; car: CarState; events: readonly CarEvent[]; weather: Weather; view: { mode: CameraMode; matrix: ArrayLike<number>; fov: number; inCar: ArrayLike<number> | null; car: ArrayLike<number>; cut: boolean; shot?: string }; damage?: DamageNow | null }
+ /** Values that win over those of the stage (tests). */
+ export interface Overrides { sun?: number | null; rain?: number | null; fog?: number | null; mb?: number | null; lod?: number | null; grain?: number | null }
+ 
+@@ -69,6 +69,7 @@ export class FrameBuilder {
+ 
+   /** time = seconds of the picture (wind, water, grain), dt = since the last one, aspect = width / height, lod = coarseness of the plants. */
+   build(g: Moment, st: Settings, time: number, dt: number, aspect: number, lod: number, calm = false): FrameInput {
++    this.input.worldRevision = g.worldRevision;
+     const i = this.input, c = g.car, w = g.weather, v = g.view, o = this.over, late = w.sunAzimuth < SECOND_SUN ? 1 : 0, S = SUNS[late], ce = Math.cos(w.sunElevation);
+     i.time = time; i.dt = dt; mat4.copy(i.camera as Mat4, v.matrix); lensFor(v.fov, aspect, this.lens); i.tanX = this.lens.tanX; i.tanY = this.lens.tanY;
+     i.sun = o.sun ?? w.sun; i.sunDir[0] = Math.sin(w.sunAzimuth) * ce; i.sunDir[1] = Math.cos(w.sunAzimuth) * ce; i.sunDir[2] = Math.sin(w.sunElevation); i.sunColor[0] = S[0]; i.sunColor[1] = S[1]; i.sunColor[2] = S[2]; i.haze = Math.round((HAZE[0] + (HAZE[1] - HAZE[0]) * Math.min(Math.max((c.s - HAZE_FROM) / (HAZE_TO - HAZE_FROM), 0), 1)) * 100) / 100; i.sky = w.sky; i.fog = o.fog ?? w.fog; i.rain = o.rain ?? w.rain;
+diff --git a/src/app/scene.ts b/src/app/scene.ts
+index 694a044..0c8b93c 100644
+--- a/src/app/scene.ts
++++ b/src/app/scene.ts
+@@ -41,7 +41,7 @@ export class Scene {
+   private stale = true; private probe: FilmMoment | null = null;
+ 
+   constructor(readonly gpu: Gpu, readonly canvas: HTMLCanvasElement, private track: Track, over: Overrides, private fixed: { w: number | null; h: number | null }) {
+-    this.context = canvas.getContext('webgpu')!; this.context.configure({ device: gpu.device, format: gpu.canvasFormat, alphaMode: 'opaque' }); this.R = new Renderer(gpu); this.frame = new FrameBuilder(track, over);
++    this.context = canvas.getContext('webgpu')!; this.context.configure({ device: gpu.device, format: gpu.canvasFormat, alphaMode: 'opaque' }); this.R = new Renderer(gpu); this.R.scatter.setTrack(track); this.frame = new FrameBuilder(track, over);
+     // the exact number of pixels that the canvas covers on the screen, also with a zoomed page
+     try { this.box = new ResizeObserver(e => { const b = e[0].devicePixelContentBoxSize?.[0]; if (b) { this.device[0] = b.inlineSize; this.device[1] = b.blockSize; } }); this.box.observe(canvas, { box: 'device-pixel-content-box' }); } catch { this.box = null; }
+   }
+diff --git a/src/game/game.ts b/src/game/game.ts
+index 0474214..174bd50 100644
+--- a/src/game/game.ts
++++ b/src/game/game.ts
+@@ -56,6 +56,8 @@ export class Game {
+   /** the simulation behind `car` */
+   readonly body: Car; readonly driver: Driver; readonly ai: Ai;
+   phase: Phase = 'menu';
++  sandbox = false;
++  worldRevision = 0;
+   /** the computer drives, also during a stage (tests, pictures) */
+   auto = false;
+   /** Do the times count? false = nothing is read from the browser or kept there, no ghost (tests). */
+@@ -75,13 +77,19 @@ export class Game {
+ 
+   // ---------------------------------------------------------------- commands
+   /** Go to the start line; the clock begins to count down. */
+-  start() { this.auto = false; this.line(COUNT); this.intro = true; }
++  start() { this.body.body.sandbox = false; this.sandbox = false; this.auto = false; this.line(COUNT); this.intro = true; }
+   /** Once more, with a shorter countdown. */
+-  restart() { this.line(AGAIN); }
++  restart() { if (this.sandbox) this.startSandbox(); else this.line(AGAIN); }
++  /** Start a fresh free drive in the existing forest. */
++  startSandbox() {
++    this.worldRevision++; this.body.body.sandbox = true; this.sandbox = true; this.auto = false; this.intro = false; this.phase = 'drive';
++    this.count = 0; this.clear(); this.body.body.mend(); this.put(START + 45, 0, 0);
++    this.input.clear(); this.ghost = null; this.camera = 'chase'; this.show();
++  }
+   /** The computer drives the stage with clock and instruments, from the place `s` at full speed or from the start line. */
+   demo(s = START) { this.line(COUNT); this.auto = true; if (s > START) { this.count = 0; this.phase = 'drive'; this.put(s, this.ai.plan.offset(s), this.ai.plan.speed(s)); this.clock = 0; this.nextSplit = SPLITS.filter(q => q * this.track.length < s).length; } this.update(0); }
+   /** The car stands in the wood behind the menu. */
+-  toMenu() { this.phase = 'menu'; this.auto = false; this.ghost = null; this.clear(); this.body.body.mend(); this.count = 0; this.put(MENU.s, MENU.d, 0); }
++  toMenu() { this.worldRevision++; this.body.body.sandbox = false; this.sandbox = false; this.phase = 'menu'; this.auto = false; this.ghost = null; this.clear(); this.body.body.mend(); this.count = 0; this.put(MENU.s, MENU.d, 0); }
+   pause() { if (this.phase === 'drive' || this.phase === 'countdown') { this.before = this.phase; this.phase = 'pause'; this.input.clear(); } }
+   resume() { if (this.phase === 'pause') { this.phase = this.before; this.input.clear(); } }
+   /** Watch the last run. */
+@@ -93,7 +101,7 @@ export class Game {
+   private struck: CarEvent[] = [];
+   setSettings(s: Settings) { this.settings = { ...s }; }
+   /** Put the car back on the road (key R): where it left the road, not where it came to rest. Costs five seconds. */
+-  reset() { if (this.driving) this.record.back(); this.back(); }
++  reset() { if (this.sandbox) { this.startSandbox(); return; } if (this.driving) this.record.back(); this.back(); }
+   private back() {
+     const on = this.driving, at = this.body.s, s = clamp((on ? Math.min(at, this.outS) : at) - 4, START, on ? FINISH - 12 : FINISH + 60), d = this.track.sample(s, this.P).lineD * .6; this.put(s, d, 0); if (on) this.fine(RESET);
+   }
+@@ -137,7 +145,7 @@ export class Game {
+ 
+   private simulate(dt: number) {
+     const computer = this.phase === 'menu' || this.phase === 'finish' || this.auto, T = this.tape; this.listen();
+-    this.left += dt; const n = Math.floor(this.left / DT + 1e-6); this.left = Math.max(0, this.left - n * DT); if (!computer) this.record.add(n, this.inp, this.mode);
++    this.left += dt; const n = Math.floor(this.left / DT + 1e-6); this.left = Math.max(0, this.left - n * DT); if (!computer && !this.sandbox) this.record.add(n, this.inp, this.mode);
+     const rec = this.steps(n, computer); if (n > 0) this.save(this.b); lerpCar(this.a, this.b, clamp(this.left / DT, 0, 1), this.car); this.lean(this.tick / 480); if (!rec) return; const t = T.seconds, L = this.body.body.brokenList; for (const e of this.events) T.events.push({ t, e }); while (T.broken.length < L.length) T.broken.push({ t, index: L[T.broken.length] });
+   }
+ 
+@@ -148,7 +156,7 @@ export class Game {
+   private steps(n: number, computer: boolean): boolean {
+     const B = this.body, m = this.mode, inp = this.inp;
+     // the tape runs until the car stands behind the finish
+-    const T = this.tape, rec = this.phase !== 'menu' && !(this.phase === 'finish' && (this.endT > 16 || this.rest > 2));
++    const T = this.tape, rec = !this.sandbox && this.phase !== 'menu' && !(this.phase === 'finish' && (this.endT > 16 || this.rest > 2));
+     for (let i = 0; i < n; i++) {
+       if (i === n - 1) this.save(this.a); let c: Controls;
+       if (computer) { c = this.ai.step(); if (this.count > 0) { c.clutch = 1; c.brake = 1; c.steer = 0; c.throttle = clamp((4700 - B.drive.rpm) / 500, 0, 1); this.ai.hold(); } else if (this.phase === 'menu') { c.clutch = 1; c.brake = 1; c.throttle = 0; c.steer = MENU.steer * CAR.steerMax; this.ai.hold(); } }
+@@ -161,7 +169,14 @@ export class Game {
+ 
+   /** Clock, splits, finish, wrong way, automatic reset; once per step of the physics. */
+   private rules() {
+-    if (this.phase === 'menu') return; const B = this.body, s = B.s, v = B.speed; if (this.count > 0) { this.count -= DT; if (this.count <= 0) { this.count = 0; this.counting = true; this.t0 = this.tape.seconds; } }
++    if (this.phase === 'menu') return;
++    if (this.sandbox) {
++      // The baked terrain ends outside the stage corridor. Restore the car if it leaves that area.
++      const B = this.body;
++      if (Math.abs(B.d) > 26 || B.s < -80 || B.s > this.track.length + 80) this.put(START + 45, 0, 0);
++      return;
++    }
++    const B = this.body, s = B.s, v = B.speed; if (this.count > 0) { this.count -= DT; if (this.count <= 0) { this.count = 0; this.counting = true; this.t0 = this.tape.seconds; } }
+     else if (this.driving) this.counting = true; const on = this.driving; if (this.phase === 'finish') { this.endT += DT; this.rest = Math.abs(v) < .5 ? this.rest + DT : 0; }
+     if (this.counting && this.phase !== 'finish') {
+       this.clock += DT; this.top = Math.max(this.top, v);
+@@ -192,8 +207,8 @@ export class Game {
+ 
+   // ---------------------------------------------------------------- interface
+   private show() {
+-    this.damage.t = this.phase === 'replay' ? this.playT : this.tick / 480; const h = this.hud, c = this.car, replay = this.phase === 'replay'; if (this.phase === 'countdown' && this.count <= 0 && h.countdown <= 0) this.phase = 'drive'; h.phase = this.phase; h.countdown = this.count; h.time = replay ? clamp(this.playT - this.t0, 0, this.clock) : this.clock; h.speed = Math.abs(c.speed); h.gear = c.gear; h.rpm = c.rpm; h.progress = clamp(c.s / this.track.length, 0, 1); h.toGo = Math.max(0, FINISH - c.s); h.penalties = this.pen; h.fps = this.fps; this.note(c, h);
+-    if ((this.phase === 'drive' || (this.phase === 'countdown' && this.count <= 0)) && this.best?.ghost && !this.auto) { this.ghost = this.clock < this.best.ghost.seconds ? this.ghostCar : null; if (this.ghost) { this.best.ghost.at(this.clock, this.ghost); this.ghostShow = sst(4.5, 11, hypot(this.ghost.x - c.x, this.ghost.y - c.y)); } } else this.ghost = null;
++    this.damage.t = this.phase === 'replay' ? this.playT : this.tick / 480; const h = this.hud, c = this.car, replay = this.phase === 'replay'; h.sandbox = this.sandbox; if (this.phase === 'countdown' && this.count <= 0 && h.countdown <= 0) this.phase = 'drive'; h.phase = this.phase; h.countdown = this.count; h.time = replay ? clamp(this.playT - this.t0, 0, this.clock) : this.clock; h.speed = Math.abs(c.speed); h.gear = c.gear; h.rpm = c.rpm; h.progress = clamp(c.s / this.track.length, 0, 1); h.toGo = Math.max(0, FINISH - c.s); h.penalties = this.pen; h.fps = this.fps; if (this.sandbox) h.note = null; else this.note(c, h);
++    if (!this.sandbox && (this.phase === 'drive' || (this.phase === 'countdown' && this.count <= 0)) && this.best?.ghost && !this.auto) { this.ghost = this.clock < this.best.ghost.seconds ? this.ghostCar : null; if (this.ghost) { this.best.ghost.at(this.clock, this.ghost); this.ghostShow = sst(4.5, 11, hypot(this.ghost.x - c.x, this.ghost.y - c.y)); } } else this.ghost = null;
+   }
+ 
+   /** The co-driver reads the corner that comes next; a corner stays until its second half. */
+diff --git a/src/physics/car.ts b/src/physics/car.ts
+index 5a5b67a..c98d0d1 100644
+--- a/src/physics/car.ts
++++ b/src/physics/car.ts
+@@ -87,7 +87,7 @@ export class Car {
+ 
+   emit(type: CarEventType, strength: number, side = 0, wheel = -1) { this.events.push({ type, t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel }); }
+   /** Something was hit: solid = index in track.solids, or −1 for the ground. Comes in the very step of the hit, with the velocity before it. */
+-  emitHit(strength: number, side: number, solid: number) { const v = this.body.before, e: CarEvent = { type: 'hit', t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel: -1, vx: v[0], vy: v[1], vz: v[2] }; if (solid >= 0) e.solid = solid; this.events.push(e); }
++  emitHit(strength: number, side: number, solid: number, felled = false) { const v = this.body.before, e: CarEvent = { type: 'hit', t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel: -1, vx: v[0], vy: v[1], vz: v[2] }; if (solid >= 0) e.solid = solid; if (felled) e.felled = true; this.events.push(e); }
+ 
+   step(c: Controls) {
+     const p = this.p, g = this.track, R = this.R, pos = this.pos, vel = this.vel, rot = this.rot, rx0 = R[0], ry0 = R[1], rz0 = R[2], fx0 = R[3], fy0 = R[4], fz0 = R[5], ux = R[6], uy = R[7], uz = R[8]; this.inp = c; this.t += DT; if (this.drive.shiftTime === 0) this.emit(this.drive.shiftDir > 0 ? 'shiftUp' : 'shiftDown', .35 + .65 * this.drive.boost);
+diff --git a/src/physics/collide.ts b/src/physics/collide.ts
+index 08f6c55..a983910 100644
+--- a/src/physics/collide.ts
++++ b/src/physics/collide.ts
+@@ -1,6 +1,7 @@
+ /** The body against the world: trees, stones, timber and posts as upright cylinders, banks and ground as a height field.
+  *
+  * A contact takes away the speed into the obstacle at once (impulse) and rubs along it; what is left of an overlap is pushed out bit by bit. So a car cannot get stuck in anything, and no contact can add energy. */
++import { treeAngle } from './tree_fall.ts';
+ import type { Solid, StagePoint } from '../world/track.ts';
+ import { newTouch, type Touch } from '../damage/types.ts';
+ import type { Car } from './car.ts';
+@@ -26,6 +27,8 @@ export class Collider {
+   private car: Car; private near: Solid[] = []; private nx = 1e9; private ny = 1e9; private sd: StagePoint = { s: 0, d: 0 };
+   /** things that broke away: 1 per index of track.solids, and the list in the order in which it happened */
+   readonly broken: Uint8Array; readonly brokenList: number[] = [];
++  sandbox = false;
++  private fallen: { solid: Solid; x: number; y: number; z: number; height: number; t: number; proxy: Solid }[] = [];
+   /** 0 … 1: branches against the body */
+   brush = 0;
+   /** velocity of the car before the contacts of this step, world */
+@@ -38,7 +41,7 @@ export class Collider {
+   constructor(car: Car) { this.car = car; this.broken = new Uint8Array(car.track.solids.length); }
+ 
+   /** Everything stands again. */
+-  mend() { this.broken.fill(0); this.brokenList.length = 0; }
++  mend() { this.broken.fill(0); this.brokenList.length = 0; this.fallen.length = 0; }
+   /** The car was put somewhere else. */
+   moved() { this.sideOf = -1; this.nx = this.ny = 1e9; this.wait.fill(0); this.brush = 0; }
+ 
+@@ -64,8 +67,18 @@ export class Collider {
+     const c = this.car, R = c.R, pos = c.pos, p = c.p; this.brush *= exp(-DT * 9);
+     if ((pos[0] - this.nx) ** 2 + (pos[1] - this.ny) ** 2 > 1) { this.nx = pos[0]; this.ny = pos[1]; c.track.solidsNear(pos[0], pos[1], 4.2, this.near); }                      // the list holds for a metre
+     const low = R[8] > 0 ? -R[8] * (p.cgZ - .19) : R[8] * .95, floor = p.cgZ - .19, hx = p.halfW - ROUND, y0 = p.tail + ROUND - p.cgY, y1 = p.nose - ROUND - p.cgY;
+-    for (let k = 0; k < this.near.length; k++) {
+-      const o = this.near[k]; if (this.broken[o.index]) continue; const dx = o.x - pos[0], dy = o.y - pos[1]; if (dx * dx + dy * dy > (2.4 + o.r) ** 2) continue;
++    const count = this.near.length;
++    for (let k = 0; k < count + this.fallen.length; k++) {
++      let o: Solid;
++      if (k < count) {
++        o = this.near[k]; if (this.broken[o.index]) continue;
++      } else {
++        const f = this.fallen[k - count], angle = treeAngle(c.t - f.t), reach = f.height * Math.sin(angle);
++        const along = clamp((pos[0] - f.solid.x) * f.x + (pos[1] - f.solid.y) * f.y, 0, reach);
++        const z = f.z + (reach > 1e-5 ? along / reach : 0) * f.height * Math.cos(angle);
++        if (z + f.solid.r < pos[2] - p.cgZ || z - f.solid.r > pos[2] + 1.3) continue;
++        o = f.proxy; o.x = f.solid.x + along * f.x; o.y = f.solid.y + along * f.y; o.top = z + o.r;
++      } const dx = o.x - pos[0], dy = o.y - pos[1]; if (dx * dx + dy * dy > (2.4 + o.r) ** 2) continue;
+       // the trunk in car space at the height of the bumper; the body is a rectangle with round corners
+       const lx = dx * R[0] + dy * R[1], ly = dx * R[3] + dy * R[4], qx = lx < -hx ? -hx : lx > hx ? hx : lx, qy = ly < y0 ? y0 : ly > y1 ? y1 : ly; let ex = lx - qx, ey = ly - qy; const e = Math.sqrt(ex * ex + ey * ey); let deep: number;
+       const up = o.top - (pos[2] + R[2] * qx + R[5] * qy + low); if (up < .02 || o.top - (o.r > .1 ? 5 : 3) * 9 > pos[2] + 2) continue;                                          // lower than the floor of the car
+@@ -74,6 +87,18 @@ export class Collider {
+       let wx = -(R[0] * ex + R[3] * ey), wy = -(R[1] * ex + R[4] * ey); const l = 1 / Math.max(hypot(wx, wy), 1e-6); wx *= l; wy *= l; const nx = R[0] * wx + R[1] * wy, ny = R[3] * wx + R[4] * wy, nz = R[6] * wx + R[7] * wy;
+       const rz = clamp(up - floor - .05, .24 - p.cgZ, .02), rx = qx + ex * ROUND, ry = qy + ey * ROUND; this.at = o.kind === 'breaks' ? -2 : o.index;
+       if (o.kind === 'fixed') {
++        if (this.sandbox && k < count && o.type === 'tree') {
++          const speed = hypot(c.vel[0], c.vel[1]), into = -(c.vel[0] * wx + c.vel[1] * wy);
++          if (into > 5 && deep > .015) {
++            const sd = c.track.project(o.x, o.y), z = c.track.height(sd.s, sd.d);
++            this.fallen.push({ solid: o, x: c.vel[0] / speed, y: c.vel[1] / speed, z, height: Math.max(2, o.top - z), t: c.t, proxy: { ...o } });
++            this.broken[o.index] = 1; this.brokenList.push(o.index);
++            this.push(rx, ry, rz, nx, ny, nz, 0, .2, 180 * into, .74);
++            this.tell(o.index, o.r, up + .19, rx, ry, rz, nx, ny, nz);
++            c.emitHit(Math.min(1, into / 18), rx / .8, o.index, true);
++            continue;
++          }
++        }
+         if (up < .34) {
+           // a low stone or pipe: the car bumps over it, the sheet metal below the bumper takes a knock; a slow car shoves it out of the way
+           if (deep < .5) { const k = up / .34, slow = clamp((hypot(c.vel[0], c.vel[1]) - 2) / 4, 0, 1); this.push(rx, ry, rz, nx * .9, ny * .9, nz * .9 + .44, 0, .3, (5e3 + 47e3 * slow) * k * k * DT, .77); this.tell(o.index, o.r, up + .19, rx, ry, rz, nx, ny, nz); } continue;
+diff --git a/src/physics/tree_fall.ts b/src/physics/tree_fall.ts
+new file mode 100644
+index 0000000..dce6c8c
+--- /dev/null
++++ b/src/physics/tree_fall.ts
+@@ -0,0 +1,5 @@
++/** Shared fall curve for the sandbox's trunks and their rendered instances. */
++export function treeAngle(age: number): number {
++  const t = Math.max(0, Math.min(1, age / 1.4));
++  return 1.48 * t * t;
++}
+diff --git a/src/render/parts.ts b/src/render/parts.ts
+index a1513f4..36de92b 100644
+--- a/src/render/parts.ts
++++ b/src/render/parts.ts
+@@ -8,6 +8,7 @@ import type { DamageNow } from '../damage/types';
+ 
+ /** Everything a frame depends on. */
+ export interface FrameInput {
++  worldRevision?: number;
+   time: number; dt: number;
+   /** camera to world (column-major, looks along -Z), and tangent of half the opening of the lens */
+   camera: ArrayLike<number>; tanX: number; tanY: number; near?: number;
+diff --git a/src/render/props.ts b/src/render/props.ts
+index 4642232..f6f387d 100644
+--- a/src/render/props.ts
++++ b/src/render/props.ts
+@@ -151,7 +151,8 @@ export class Props implements WorldPart {
+     for (const q of this.thrown.values()) if (q.moves || d < 0) { q.flight.car = { x: c.x, y: c.y, z: c.z, yaw: c.yaw, v: [c.vx, c.vy, c.vz], age: now - q.t0 }; q.moves = q.flight.at(now - q.t0, this.pose); this.setPiece(q.solid, this.pose); }
+   }
+ 
+-  prepare(i?: FrameInput) { if (i) this.fly(i); if (this.to < this.from) return; const o = this.from * ROW; this.R.gpu.queue.writeBuffer(this.poseBuf, o * 4, this.poses, o, (this.to + 1) * ROW - o); this.from = Infinity; this.to = -1; }
++  private worldRevision?: number;
++  prepare(i?: FrameInput) { if (i && this.worldRevision !== i.worldRevision) { this.reset(); this.worldRevision = i.worldRevision; } if (i) this.fly(i); if (this.to < this.from) return; const o = this.from * ROW; this.R.gpu.queue.writeBuffer(this.poseBuf, o * 4, this.poses, o, (this.to + 1) * ROW - o); this.from = Infinity; this.to = -1; }
+ 
+   private key(k: Kind, v: WorldView) { return `${k} ${v.format} ${v.frontFace} ${v.target === 'main'}`; }
+   private descriptor(k: Kind, v: WorldView): GPURenderPipelineDescriptor {
+diff --git a/src/render/renderer.ts b/src/render/renderer.ts
+index c95b2a2..b80c9eb 100644
+--- a/src/render/renderer.ts
++++ b/src/render/renderer.ts
+@@ -75,7 +75,7 @@ export class Renderer {
+ 
+   /** Uniforms of the frame and of the main view. */
+   prepare(i: FrameInput) {
+-    this.input = i; if (i.cut) this.reset = true;
++    this.scatter.updateTrees(i); this.input = i; if (i.cut) this.reset = true;
+     const f = this.frameData, q = this.gpu.queue, n = this.frame++, j = n % 16 + 1, jx = halton(j, 2) - .5, jy = halton(j, 3) - .5, c = i.car, lit = burning(i.damage, this.lit);
+     f.set([...i.sunDir, i.sun, ...i.sunColor, i.sky, c[12], c[13], c[14], i.time, c[0], c[1], c[2], i.rain, c[4], c[5], c[6], 1, c[8], c[9], c[10], i.fog, ...i.road, ...i.wind, 0, i.sd[0], i.sd[1], i.speed, i.dt, (i.lamps?.head ?? 0) * lit[0], (i.lamps?.aux ?? 0) * lit[1], (i.state?.brake ?? 0) > .04 ? lit[2] : 0, (i.lamps?.tail ?? 0) * lit[2]]); this.frameU32[31] = n; q.writeBuffer(this.frameBuf, 0, f);
+     const v = this.main.data; for (const p of this.parts) p.prepare?.(i); v.set(i.camera, { tanX: i.tanX, tanY: i.tanY, near: i.near ?? .08 }, this.rw, this.rh, jx, jy, 0, i.lodScale); if (v.jumped) this.reset = true; this.writeView(this.main.slot);
+diff --git a/src/render/scatter.ts b/src/render/scatter.ts
+index 01f23e2..6e9a0f7 100644
+--- a/src/render/scatter.ts
++++ b/src/render/scatter.ts
+@@ -1,4 +1,7 @@
+ /** Plants, trees and stones: a few hundred shapes, half a million instances, chosen and drawn by the graphics card. */
++import type { Track, Solid } from '../world/track';
++import type { FrameInput } from './parts';
++import { treeAngle } from '../physics/tree_fall';
+ import type { Gpu } from '../core/gpu';
+ import { bufferOf, shader } from '../core/gpu';
+ import type { Loader } from '../core/loader';
+@@ -26,6 +29,11 @@ export class ScatterView {
+ }
+ 
+ export class Scatter {
++  private track: Track | null = null;
++  private treeBuf!: GPUBuffer;
++  private treeIds = new Map<number, number>();
++  private falling = new Map<number, { id: number; t: number; x: number; y: number; done: boolean }>();
++  private revision: number | undefined;
+   private vb!: GPUBuffer; private ib!: GPUBuffer; private inst!: GPUBuffer; private sd!: GPUBuffer; private variantBuf!: GPUBuffer; private partBuf!: GPUBuffer; private buckets: Bucket[] = []; private listSize = 0; private argsInit!: Uint32Array; private zero!: GPUBuffer;
+   private cullLayout: GPUBindGroupLayout; private drawLayout: GPUBindGroupLayout; private matLayout: GPUBindGroupLayout; private cullPipe!: GPUComputePipeline; private finishPipe!: GPUComputePipeline; private material!: GPUBindGroup; private white: GPUTexture;
+   private classes: { name: string; maxDist: number; cells: { first: number; count: number; x: number; y: number; r: number }[] }[] = []; readonly views: ScatterView[] = []; instances = 0; private pipes = new Map<string, GPURenderPipeline>();
+@@ -33,12 +41,53 @@ export class Scatter {
+ 
+   constructor(private gpu: Gpu, private frameLayout: GPUBindGroupLayout, private shared: string) {
+     const { sto, rw, uni, tex } = entry; const C = 4;
+-    this.cullLayout = layoutOf(gpu, 'scatter cull', [sto(0, C), sto(1, C), sto(2, C), rw(3), rw(4), uni(5, true, C), tex(6, 'float', '2d', C)]);
+-    this.drawLayout = layoutOf(gpu, 'scatter draw', [sto(0), sto(1), sto(2), sto(3)]);
++    this.cullLayout = layoutOf(gpu, 'scatter cull', [sto(0, C), sto(1, C), sto(2, C), rw(3), rw(4), uni(5, true, C), tex(6, 'float', '2d', C), sto(7, C)]);
++    this.drawLayout = layoutOf(gpu, 'scatter draw', [sto(0), sto(1), sto(2), sto(3), sto(4)]);
+     this.matLayout = layoutOf(gpu, 'scatter material', [tex(0, 'float', '2d-array', 2), tex(1, 'float', '2d-array', 2), tex(2, 'float', '2d-array', 2), tex(3, 'float', '2d-array', 2), tex(4, 'float', '2d-array', 2), sto(5)]);
+     this.white = gpu.device.createTexture({ size: [1, 1], format: 'r8unorm', usage: 6 }); gpu.queue.writeTexture({ texture: this.white }, new Uint8Array([255, 0, 0, 0]), { bytesPerRow: 256 }, [1, 1]);
+   }
+ 
++  setTrack(track: Track) { this.track = track; }
++
++  private indexTrees(pos: Float32Array, words: Uint32Array, names: string[]) {
++    if (!this.track) return;
++    const near: Solid[] = [], distance = new Map<number, number>();
++    for (let i = 0; i < pos.length; i += 4) {
++      if (!/^(spruce|pine|birch|young|small_birch|rowan)/.test(names[words[i + 3] >>> 24])) continue;
++      this.track.solidsNear(pos[i], pos[i + 1], .2, near);
++      for (const s of near) {
++        if (s.type !== 'tree') continue;
++        const d = Math.hypot(s.x - pos[i], s.y - pos[i + 1]);
++        if (d < .2 && d < (distance.get(s.index) ?? Infinity)) {
++          distance.set(s.index, d); this.treeIds.set(s.index, i / 4);
++        }
++      }
++    }
++  }
++
++  /** Only sandbox felling events change vegetation. Reset restores the original instances. */
++  updateTrees(i: FrameInput) {
++    if (!this.treeBuf) return;
++    const q = this.gpu.queue;
++    if (this.revision !== i.worldRevision) {
++      for (const f of this.falling.values()) q.writeBuffer(this.treeBuf, f.id * 16, new Float32Array(4));
++      this.falling.clear(); this.revision = i.worldRevision;
++    }
++    for (const e of i.events ?? []) {
++      if (!e.felled || e.solid === undefined || this.falling.has(e.solid)) continue;
++      const id = this.treeIds.get(e.solid), x = e.vx ?? 0, y = e.vy ?? 0, speed = Math.hypot(x, y);
++      if (id === undefined || speed < .01) continue;
++      this.falling.set(e.solid, { id, t: e.t, x: x / speed, y: y / speed, done: false });
++    }
++    const now = i.state?.t ?? 0;
++    for (const f of this.falling.values()) {
++      if (f.done) continue;
++      const age = now - f.t, angle = treeAngle(age);
++      q.writeBuffer(this.treeBuf, f.id * 16, new Float32Array([f.x, f.y, angle, 0]));
++      f.done = age >= 1.4;
++    }
++  }
++
+   async load(loader: Loader, textures: Textures) {
+     const d = this.gpu.device, [veg, sc] = await Promise.all([loader.pack<VegMeta>('veg/veg.pack').catch(() => { console.warn('no plants yet'); return null; }), loader.pack<ScatterMeta>('stage/scatter.pack')]); const V = GPUBufferUsage;
+     const litter = await loader.pack<VegMeta>('stage/litter.pack').catch(() => null), shapes: Record<string, VariantMeta> = { ...veg?.meta.variants };
+@@ -48,6 +97,8 @@ export class Scatter {
+       vb = V2; ib = new Uint8Array(I2.buffer); for (const [k, m] of Object.entries(litter.meta.variants)) shapes[k] = { ...m, lods: m.lods.map(l => ({ ...l, parts: l.parts.map(p => ({ ...p, first: p.first + ni })) })) };
+     }
+     const n = this.instances = sc.shape('inst')[0], word = new Uint32Array(inst.buffer, inst.byteOffset, n * 4), pos = new Float32Array(inst.buffer, inst.byteOffset, n * 4);
++    this.treeBuf = d.createBuffer({ size: Math.max(16, n * 16), usage: V.STORAGE | V.COPY_DST });
++    this.indexTrees(pos, word, sc.meta.variants);
+     // the slowest changing thing first: which shapes exist
+     const names = this.names = sc.meta.variants, vf = new Float32Array(names.length * STRIDE), vu = new Uint32Array(vf.buffer), metas = names.map(k => shapes[k] ?? null), cls = new Int32Array(names.length).fill(0);
+     sc.meta.classes.forEach((c, ci) => { for (let i = c.first; i < c.first + c.count; i++) cls[word[i * 4 + 3] >>> 24] = ci; });
+@@ -89,11 +140,11 @@ export class Scatter {
+ 
+   private setup(v: ScatterView) {
+     const d = this.gpu.device, U = GPUBufferUsage; v.args = d.createBuffer({ size: this.argsInit.byteLength, usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC, label: v.o.name + ' args' }); v.list = d.createBuffer({ size: Math.max(16, this.listSize * 4), usage: U.STORAGE, label: v.o.name + ' list' }); v.ranges = d.createBuffer({ size: v.rangeData.byteLength, usage: U.UNIFORM | U.COPY_DST });
+-    v.draw = d.createBindGroup({ layout: this.drawLayout, entries: [this.inst, v.list, this.variantBuf, this.sd].map((buffer, binding) => ({ binding, resource: { buffer } })) }); this.setMask(v, null);
++    v.draw = d.createBindGroup({ layout: this.drawLayout, entries: [this.inst, v.list, this.variantBuf, this.sd, this.treeBuf].map((buffer, binding) => ({ binding, resource: { buffer } })) }); this.setMask(v, null);
+   }
+   /** Picture of the windows for the cockpit: 1 = open. */
+   setMask(v: ScatterView, t: GPUTexture | null) {
+-    v.maskTexture = t; if (!this.vb) return; v.cull = this.gpu.device.createBindGroup({ layout: this.cullLayout, entries: [this.inst, this.variantBuf, this.partBuf, v.args, v.list].map((buffer, binding) => ({ binding, resource: { buffer } }) as GPUBindGroupEntry).concat([{ binding: 5, resource: { buffer: v.ranges, size: 32 } }, { binding: 6, resource: (t ?? this.white).createView() }]) });
++    v.maskTexture = t; if (!this.vb) return; v.cull = this.gpu.device.createBindGroup({ layout: this.cullLayout, entries: [this.inst, this.variantBuf, this.partBuf, v.args, v.list].map((buffer, binding) => ({ binding, resource: { buffer } }) as GPUBindGroupEntry).concat([{ binding: 5, resource: { buffer: v.ranges, size: 32 } }, { binding: 6, resource: (t ?? this.white).createView() }, { binding: 7, resource: { buffer: this.treeBuf } }]) });
+   }
+ 
+   /** Copy the empty draw arguments; must run outside of a pass. */
+diff --git a/src/render/wgsl/scatter.wgsl b/src/render/wgsl/scatter.wgsl
+index 967a680..27ecf8b 100644
+--- a/src/render/wgsl/scatter.wgsl
++++ b/src/render/wgsl/scatter.wgsl
+@@ -5,6 +5,14 @@ struct Variant { lo: vec3f, radius: f32, size: vec3f, height: f32, until: vec4f,
+ @group(1) @binding(1) var<storage, read> list: array<u32>;
+ @group(1) @binding(2) var<storage, read> variants: array<Variant>;
+ @group(1) @binding(3) var<storage, read> instSD: array<u32>;
++@group(1) @binding(4) var<storage, read> treeFall: array<vec4f>;
++// Rotate a tree around its foot toward the impact velocity.
++fn fall_rotate(p: vec3f, fall: vec4f) -> vec3f {
++  if (fall.z <= 0) { return p; }
++  let axis = vec3f(-fall.y, fall.x, 0);
++  let c = cos(fall.z); let s = sin(fall.z);
++  return p * c + cross(axis, p) * s + axis * dot(axis, p) * (1 - c);
++}
+ 
+ struct VegIn {
+   @builtin(instance_index) at: u32,
+@@ -32,6 +40,7 @@ fn place(v: VegIn) -> Placed {
+   p = turn_z(p, cs); n = turn_z(n, cs);
+   let ph = foot.x * .31 + foot.y * .23; let sway = vec2f(sin(F.time * 1.7 + ph) + .5 * sin(F.time * 3.9 + ph * 2.3 + v.pos.z * 4), cos(F.time * 1.3 + ph * 1.7) + .5 * sin(F.time * 4.7 + ph + v.pos.x * 5)); let flex = v.pos.w * v.pos.w * min(T.height * scale, 3.0);
+   p += vec3f(F.wind.xy * .012 * flex + sway * length(F.wind.xy) * .0035 * flex, 0);
++  let fall = treeFall[id]; p = fall_rotate(p, fall); n = fall_rotate(n, fall);
+   o.world = foot + p; o.rel = (foot - V.cam) + p; o.normal = n; o.height = p.z; o.scale = scale; o.turn = cs;
+   let q = instSD[id]; o.sd = vec2f(f32(i32(q << 16u) >> 16u) / 20, f32(i32(q) >> 16u) / 200);
+   if (V.kind == 1) { let below = dot(V.mirrorClip.xyz, o.world) + V.mirrorClip.w; if (below < 0) { o.world -= V.mirrorClip.xyz * below; o.rel -= V.mirrorClip.xyz * below; } }
+diff --git a/src/render/wgsl/scatter_cull.wgsl b/src/render/wgsl/scatter_cull.wgsl
+index c7c3089..59d2066 100644
+--- a/src/render/wgsl/scatter_cull.wgsl
++++ b/src/render/wgsl/scatter_cull.wgsl
+@@ -10,6 +10,7 @@ struct Range { first: u32, count: u32, lodMin: u32, lodMax: u32, maxDist: f32, m
+ @group(1) @binding(4) var<storage, read_write> list: array<u32>;
+ @group(1) @binding(5) var<uniform> R: Range;
+ @group(1) @binding(6) var mask: texture_2d<f32>;
++@group(1) @binding(7) var<storage, read> treeFall: array<vec4f>;
+ 
+ /** Is a ball in the frustum? rel = centre - camera. */
+ fn in_view(rel: vec3f, r: f32) -> bool {
+@@ -36,6 +37,8 @@ fn in_window(rel: vec3f, r: f32) -> bool {
+   let d = away * V.lodScale / max(scale, .3) * (.93 + .14 * hash1(id));
+   var lod = select(select(select(3u, 2u, d < v.until.z), 1u, d < v.until.y), 0u, d < v.until.x);
+   let plant = v.misc.z < 0; lod = clamp(lod, max(R.lodMin, select(0u, min(R.small, 3u), plant)), R.lodMax); if (v.count[lod] == 0u) { if (lod == 3u) { lod = 2u; } else { return; } }
++  // Fallen trees use mesh geometry so they can rotate around the trunk.
++  if (treeFall[id].z > 0) { if (dist > 180) { return; } lod = 2u; }
+   var first = v.first[lod]; var n = v.count[lod]; if (lod == 3u && plant && v.count4 > 0u && (d >= v.until.w || R.small > 3u)) { first = v.first4; n = v.count4; }
+   for (var k = 0u; k < n; k++) {
+     let p = parts[first + k];
+diff --git a/src/types.ts b/src/types.ts
+index 611cf99..92ec06c 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -71,6 +71,8 @@ export interface CarEvent {
+   type: CarEventType; t: number; /** 0 … 1 */ strength: number; /** −1 left … +1 right */ side: number; /** wheel index or −1 */ wheel: number;
+   /** 'hit' and 'scrape': what was hit, index in the solids of track.pack (the same as in Game.broken); missing when it was the ground */
+   solid?: number;
++    /** This hit felled a sandbox tree. */
++    felled?: boolean;
+   /** 'shatter' and 'torn': which part, number in PARTS of src/damage/types.ts */
+   part?: number;
+   /** 'crunch': the roof or a pillar gives way */ top?: boolean;
+@@ -125,6 +127,8 @@ export interface RunResult { time: number; splits: number[]; penalties: number;
+ 
+ /** What the interface shows; passed every frame. */
+ export interface HudState {
++  /** Free driving without stage timing. */
++  sandbox?: boolean;
+   phase: Phase;
+   /** 3, 2, 1, 0 = go; only in the countdown */
+   countdown: number;
+diff --git a/src/ui/hud.ts b/src/ui/hud.ts
+index d630478..ce70e79 100644
+--- a/src/ui/hud.ts
++++ b/src/ui/hud.ts
+@@ -57,6 +57,7 @@ export class Hud {
+ 
+   /** rate = speed of the replay: less than 1 in slow motion, 0 while it is held, ±4 while it is wound */
+   update(s: HudState, rate = 1) {
++    this.el.classList.toggle('sandbox', !!s.sandbox);
+     const drive = s.phase === 'drive', go = s.phase === 'countdown', end = s.phase === 'finish';
+     if (s.phase === 'replay') { const on = performance.now() - this.touched < 5000; this.rOn.set(on); if (on) { this.rTime.set(clock(s.time, 1, true)); this.rRate.set(!rate ? 'Held' : Math.abs(rate) > 1 ? `${rate < 0 ? '−' : ''}${Math.round(Math.abs(rate))}×` : rate < .9 ? 'Slow motion' : ''); } return; } this.rOn.set(false);
+     if (s.time < this.before) this.lineEnd = this.backEnd = -1; this.before = s.time;                     // a new run
+diff --git a/src/ui/nogpu.ts b/src/ui/nogpu.ts
+index 2954335..63cd35a 100644
+--- a/src/ui/nogpu.ts
++++ b/src/ui/nogpu.ts
+@@ -2,5 +2,5 @@
+ import { UI, loadSettings } from './index';
+ 
+ const none = () => {}, why = 'This browser has no WebGPU.';
+-new UI(document.body, loadSettings(), { start: none, restart: none, resume: none, menu: none, replay: none, settings: none, fullscreen: none }, { test: true }).unsupported(why);
++new UI(document.body, loadSettings(), { sandbox: none, start: none, restart: none, resume: none, menu: none, replay: none, settings: none, fullscreen: none }, { test: true }).unsupported(why);
+ (window as any).__fail = why;
+diff --git a/src/ui/ui.css b/src/ui/ui.css
+index 98d653f..4b6f540 100644
+--- a/src/ui/ui.css
++++ b/src/ui/ui.css
+@@ -476,3 +476,6 @@
+ .ui[data-input=touch] :is(.hints > .hint, .back .keys, .startkeys) { display: none; }
+ .ui[data-input=touch] .back { padding: .1rem .3rem .1rem 0; font-size: .32rem; color: var(--bone); text-transform: capitalize; }
+ @media (prefers-reduced-motion: reduce) { .still img, .bigmap .head .ring, .page, .fresh .card, .fresh .card .inked, .fresh .stamp, .accepted .form .stamp { animation: none; } }
++
++/* Free driving keeps the speed and gear instruments visible. */
++.hud.sandbox > :is(.stage, .map, .note, .alarm, .startkeys) { display: none; }
+diff --git a/src/ui/ui.ts b/src/ui/ui.ts
+index 48b241c..be9c34d 100644
+--- a/src/ui/ui.ts
++++ b/src/ui/ui.ts
+@@ -25,7 +25,7 @@ import { saveSettings } from './settings';
+ import { TimesPage, standing } from './times';
+ import { List, SettingsRows, hint, type Nav } from './widgets';
+ 
+-export interface UIEvents { start(): void; restart(): void; resume(): void; menu(): void; replay(): void; settings(s: Settings): void; fullscreen(): void }
++export interface UIEvents { sandbox(): void; start(): void; restart(): void; resume(): void; menu(): void; replay(): void; settings(s: Settings): void; fullscreen(): void }
+ /** test: nobody plays. The entry form stays away, no time is kept. Missing = the browser decides: one without a window or steered by a program belongs to a test. */
+ export interface UIOptions { test?: boolean; /** table of the world, only for tests of the interface */ table?: Table }
+ /** pad = the button of a gamepad, not a key */
+@@ -100,10 +100,11 @@ export class UI {
+   private menuPage(s: HudState): Page {
+     const list: List = new List([
+       { label: 'Start stage', note: this.way, run: () => { if (this.test || this.driver.entered) this.on.start(); else this.open(this.entryPage(true)); } },
++      { label: 'Sandbox', note: 'Free drive', run: () => this.on.sandbox() },
+       { label: 'Best times', note: s.best ? clock(s.best, 2, true) : '', run: () => this.open(this.timesPage()) }, { label: 'Driver', note: ' ', run: () => this.open(this.entryPage(!this.test && !this.driver.entered)) },
+       { label: 'Settings', run: () => this.open(this.settingsPage()) }, { label: 'Controls', run: () => this.open(this.plain('controls plate', controlsPage())) }, { label: 'Credits', run: () => this.open(this.plain('credits plate', creditsPage())) }, { label: 'Full screen', run: () => this.on.fullscreen() }]);
+     const page = this.side('menu', h('header', '', h('h1', '', 'Trollvei 84'), h('p', '', 'Special stage 7, wet tarmac'), h('p', 'touch', 'Driving needs a keyboard or a gamepad.')), list, () => {}, [this.gpu ? slowGpuNote(this.gpu) : null], this.made), open = page.open;
+-    page.open = () => { list.note(2, this.driver.entered ? this.driver.name : ''); open(); }; return page;
++    page.open = () => { list.note(3, this.driver.entered ? this.driver.name : ''); open(); }; return page;
+   }
+   private timesPage(mark: Entry | null = null): Page { this.table(); return new TimesPage({ map: this.map, units: this.s.units, mark, driver: this.driver, scores: this.scores, back: this.backHint(), close: () => this.close() }); }
+   private table() { if (this.scores.board < 0 && this.board) this.scores.board = this.board(); }
+@@ -114,8 +115,8 @@ export class UI {
+     return new EntryForm(this.driver, first, [['Car', 'VARG R4'], ['Stage', this.way || 'SS7'], ['Road', 'Wet tarmac']], { save: name => { this.driver = { ...this.driver, name, entered: true }; if (!this.test) saveDriver(this.driver); }, go: () => { if (first) this.on.start(); else this.close(); }, back: () => this.close() }, this.el.dataset.input !== 'touch', this.scores.any ? () => this.scores.remove(this.driver.id) : undefined);
+   }
+   private pausePage(s: HudState): Page {
+-    const list = new List([{ label: 'Continue', run: () => this.on.resume() }, { label: 'Restart stage', run: () => this.on.restart() }, { label: 'Settings', run: () => this.open(this.settingsPage()) }, { label: 'Controls', run: () => this.open(this.plain('controls plate', controlsPage())) }, { label: 'Leave stage', run: () => this.on.menu() }]);
+-    return this.side('pause', h('header', '', h('h1', '', 'Paused'), h('p', '', `${clock(s.time, 1, true)}, ${distance(s.toGo, this.s.units)} to go`)), list, () => this.on.resume(), [this.gpu ? slowGpuNote(this.gpu) : null]);
++    const list = new List([{ label: 'Continue', run: () => this.on.resume() }, { label: s.sandbox ? 'Reset sandbox' : 'Restart stage', run: () => this.on.restart() }, { label: 'Settings', run: () => this.open(this.settingsPage()) }, { label: 'Controls', run: () => this.open(this.plain('controls plate', controlsPage())) }, { label: s.sandbox ? 'Main menu' : 'Leave stage', run: () => this.on.menu() }]);
++    return this.side('pause', h('header', '', h('h1', '', 'Paused'), h('p', '', s.sandbox ? 'Sandbox' : `${clock(s.time, 1, true)}, ${distance(s.toGo, this.s.units)} to go`)), list, () => this.on.resume(), [this.gpu ? slowGpuNote(this.gpu) : null]);
+   }
+   /** The run goes to the table of the world while the instruments still stand, so that the place is there with the time card. Runs of the computer and of tests stay here. */
+   private send(s: HudState) { const r = s.result; this.world = null; if (!r || r.driver === 'computer' || this.test) return; this.table(); this.world = this.scores.send(r, this.driver.id, this.driver.name, this.s.gearbox, this.s.steeringHelp); }
+diff --git a/test/ui.ts b/test/ui.ts
+index a073bb6..f40c268 100644
+--- a/test/ui.ts
++++ b/test/ui.ts
+@@ -28,7 +28,7 @@ const table: Table = (() => {
+   const hist = new Map<number, number>(); for (const l of top) hist.set(Math.floor(l.time / 100), (hist.get(Math.floor(l.time / 100)) ?? 0) + 1); for (let b = 565; b < 1200; b++) { const x = (b - 565) / 110; hist.set(b, (hist.get(b) ?? 0) + Math.round(74 * x * Math.exp(1 - x) * .55)); }
+   const full = { board: 84, n: [...hist.values()].reduce((a, b) => a + b, 0), top, hist: [...hist].sort((a, b) => a[0] - b[0]) as [number, number][] }, w = q.get('world'), get = async () => w === 'off' ? null : w === 'empty' ? { board: 84, n: 0, top: [], hist: [] } : full; return { get, post: get, remove: async () => w !== 'off' };
+ })();
+-const ui = new UI(document.body, settings, { start: () => { log.push('start'); go('countdown'); }, restart: () => { log.push('restart'); go('countdown'); }, resume: () => { log.push('resume'); go('drive'); }, menu: () => { log.push('menu'); go('menu'); }, replay: () => { log.push('replay'); go('replay'); }, settings: s => { log.push('settings ' + JSON.stringify(s)); }, fullscreen: () => { log.push('fullscreen'); } }, { test: false, table }); ui.board = () => 84;
++const ui = new UI(document.body, settings, { sandbox: () => { log.push('sandbox'); go('drive'); }, start: () => { log.push('start'); go('countdown'); }, restart: () => { log.push('restart'); go('countdown'); }, resume: () => { log.push('resume'); go('drive'); }, menu: () => { log.push('menu'); go('menu'); }, replay: () => { log.push('replay'); go('replay'); }, settings: s => { log.push('settings ' + JSON.stringify(s)); }, fullscreen: () => { log.push('fullscreen'); } }, { test: false, table }); ui.board = () => 84;
+ Object.assign(win, { ui, hud, car, go }); if (q.has('touch')) ui.el.dataset.input = 'touch';
+ 
+ const track = await loadPack('/assets/stage/track.pack'), [x, y, z] = await Promise.all(['x', 'y', 'z'].map(k => track.get(k))) as Float32Array[];
