@@ -1,7 +1,7 @@
 name: Publish sandbox
 on:
   push:
-    branches: [sandbox-mode]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
