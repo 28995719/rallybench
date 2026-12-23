@@ -174,7 +174,7 @@ index 5a5b67a..c98d0d1 100644
 @@ -87,7 +87,7 @@ export class Car {
  
    emit(type: CarEventType, strength: number, side = 0, wheel = -1) { this.events.push({ type, t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel }); }
-   /** Something was hit: solid = index in track.solids, or âˆ’1 for the ground. Comes in the very step of the hit, with the velocity before it. */
+   /** Something was hit: solid = index in track.solids, or −1 for the ground. Comes in the very step of the hit, with the velocity before it. */
 -  emitHit(strength: number, side: number, solid: number) { const v = this.body.before, e: CarEvent = { type: 'hit', t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel: -1, vx: v[0], vy: v[1], vz: v[2] }; if (solid >= 0) e.solid = solid; this.events.push(e); }
 +  emitHit(strength: number, side: number, solid: number, felled = false) { const v = this.body.before, e: CarEvent = { type: 'hit', t: this.t, strength: clamp(strength, 0, 1), side: clamp(side, -1, 1), wheel: -1, vx: v[0], vy: v[1], vz: v[2] }; if (solid >= 0) e.solid = solid; if (felled) e.felled = true; this.events.push(e); }
  
@@ -198,7 +198,7 @@ index 08f6c55..a983910 100644
    readonly broken: Uint8Array; readonly brokenList: number[] = [];
 +  sandbox = false;
 +  private fallen: { solid: Solid; x: number; y: number; z: number; height: number; t: number; proxy: Solid }[] = [];
-   /** 0 â€¦ 1: branches against the body */
+   /** 0 … 1: branches against the body */
    brush = 0;
    /** velocity of the car before the contacts of this step, world */
 @@ -38,7 +41,7 @@ export class Collider {
@@ -482,7 +482,7 @@ index 611cf99..12ca011 100644
 --- a/src/types.ts
 +++ b/src/types.ts
 @@ -71,6 +71,8 @@ export interface CarEvent {
-   type: CarEventType; t: number; /** 0 â€¦ 1 */ strength: number; /** âˆ’1 left â€¦ +1 right */ side: number; /** wheel index or âˆ’1 */ wheel: number;
+   type: CarEventType; t: number; /** 0 … 1 */ strength: number; /** −1 left … +1 right */ side: number; /** wheel index or −1 */ wheel: number;
    /** 'hit' and 'scrape': what was hit, index in the solids of track.pack (the same as in Game.broken); missing when it was the ground */
    solid?: number;
 +    /** This hit felled a sandbox tree. */
@@ -514,11 +514,11 @@ index d630478..ce70e79 100644
 +++ b/src/ui/hud.ts
 @@ -57,6 +57,7 @@ export class Hud {
  
-   /** rate = speed of the replay: less than 1 in slow motion, 0 while it is held, Â±4 while it is wound */
+   /** rate = speed of the replay: less than 1 in slow motion, 0 while it is held, ±4 while it is wound */
    update(s: HudState, rate = 1) {
 +    this.el.classList.toggle('sandbox', !!s.sandbox);
      const drive = s.phase === 'drive', go = s.phase === 'countdown', end = s.phase === 'finish';
-     if (s.phase === 'replay') { const on = performance.now() - this.touched < 5000; this.rOn.set(on); if (on) { this.rTime.set(clock(s.time, 1, true)); this.rRate.set(!rate ? 'Held' : Math.abs(rate) > 1 ? `${rate < 0 ? 'âˆ’' : ''}${Math.round(Math.abs(rate))}Ã—` : rate < .9 ? 'Slow motion' : ''); } return; } this.rOn.set(false);
+     if (s.phase === 'replay') { const on = performance.now() - this.touched < 5000; this.rOn.set(on); if (on) { this.rTime.set(clock(s.time, 1, true)); this.rRate.set(!rate ? 'Held' : Math.abs(rate) > 1 ? `${rate < 0 ? '−' : ''}${Math.round(Math.abs(rate))}×` : rate < .9 ? 'Slow motion' : ''); } return; } this.rOn.set(false);
      if (s.time < this.before) this.lineEnd = this.backEnd = -1; this.before = s.time;                     // a new run
 diff --git a/src/ui/nogpu.ts b/src/ui/nogpu.ts
 index 2954335..63cd35a 100644
