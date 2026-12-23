@@ -579,3 +579,16 @@ index 48b241c..be9c34d 100644
    }
    /** The run goes to the table of the world while the instruments still stand, so that the place is there with the time card. Runs of the computer and of tests stay here. */
    private send(s: HudState) { const r = s.result; this.world = null; if (!r || r.driver === 'computer' || this.test) return; this.table(); this.world = this.scores.send(r, this.driver.id, this.driver.name, this.s.gearbox, this.s.steeringHelp); }
+diff --git a/test/ui.ts b/test/ui.ts
+index a073bb6..f40c268 100644
+--- a/test/ui.ts
++++ b/test/ui.ts
+@@ -28,7 +28,7 @@ const table: Table = (() => {
+   const hist = new Map<number, number>(); for (const l of top) hist.set(Math.floor(l.time / 100), (hist.get(Math.floor(l.time / 100)) ?? 0) + 1); for (let b = 565; b < 1200; b++) { const x = (b - 565) / 110; hist.set(b, (hist.get(b) ?? 0) + Math.round(74 * x * Math.exp(1 - x) * .55)); }
+   const full = { board: 84, n: [...hist.values()].reduce((a, b) => a + b, 0), top, hist: [...hist].sort((a, b) => a[0] - b[0]) as [number, number][] }, w = q.get('world'), get = async () => w === 'off' ? null : w === 'empty' ? { board: 84, n: 0, top: [], hist: [] } : full; return { get, post: get, remove: async () => w !== 'off' };
+ })();
+-const ui = new UI(document.body, settings, { start: () => { log.push('start'); go('countdown'); }, restart: () => { log.push('restart'); go('countdown'); }, resume: () => { log.push('resume'); go('drive'); }, menu: () => { log.push('menu'); go('menu'); }, replay: () => { log.push('replay'); go('replay'); }, settings: s => { log.push('settings ' + JSON.stringify(s)); }, fullscreen: () => { log.push('fullscreen'); } }, { test: false, table }); ui.board = () => 84;
++const ui = new UI(document.body, settings, { sandbox: () => { log.push('sandbox'); go('drive'); }, start: () => { log.push('start'); go('countdown'); }, restart: () => { log.push('restart'); go('countdown'); }, resume: () => { log.push('resume'); go('drive'); }, menu: () => { log.push('menu'); go('menu'); }, replay: () => { log.push('replay'); go('replay'); }, settings: s => { log.push('settings ' + JSON.stringify(s)); }, fullscreen: () => { log.push('fullscreen'); } }, { test: false, table }); ui.board = () => 84;
+ Object.assign(win, { ui, hud, car, go }); if (q.has('touch')) ui.el.dataset.input = 'touch';
+ 
+ const track = await loadPack('/assets/stage/track.pack'), [x, y, z] = await Promise.all(['x', 'y', 'z'].map(k => track.get(k))) as Float32Array[];
