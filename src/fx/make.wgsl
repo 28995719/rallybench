@@ -35,3 +35,14 @@ fn dots(p: vec2f, n: i32, s: u32, keep: f32, big: f32) -> f32 {
 @compute @workgroup_size(8, 8) fn smear(@builtin(global_invocation_id) id: vec3u) {
   let n = vec2i(textureDimensions(finer)); let x = i32(id.x) * n.x / i32(textureDimensions(made).x); var c = vec4f(0); for (var k = 0; k < 128; k++) { c += textureLoad(finer, vec2i((x + k * 2 - 128 + n.x) % n.x, i32(id.y)), 0); } textureStore(made, vec2i(id.xy), c / 128);
 }
+
+/** Folds of steam, round like those of a cauliflower. */
+fn fold(p: vec2f) -> f32 {
+  let w = p + wave(p, 5, 31u) * .030 + wave(p, 13, 32u) * .011; let a = cells(w, 5, 33u).x; let b = cells(w, 11, 34u).x; let c = cells(w, 23, 35u).x; let d = cells(w, 47, 36u).x;
+  return (.50 * (1 - a * a) + .27 * (1 - b * b) + .15 * (1 - c * c) + .08 * (1 - d * d) - .48) * 2.1;
+}
+/** Their height, how steep they are (.5 = level) and the same height once more, coarser, for whole wisps. */
+@compute @workgroup_size(8, 8) fn folds(@builtin(global_invocation_id) id: vec3u) {
+  let size = vec2f(textureDimensions(made)); let p = (vec2f(id.xy) + .5) / size; let e = .75 / size.x; let h = fold(p); let g = vec2f(fold(p + vec2f(e, 0)) - fold(p - vec2f(e, 0)), fold(p + vec2f(0, e)) - fold(p - vec2f(0, e))) / (2 * e);
+  textureStore(made, vec2i(id.xy), vec4f(h, .5 + g * .035, .5 + .5 * (wave(p, 3, 37u).x * .6 + wave(p, 7, 38u).y * .4)));
+}

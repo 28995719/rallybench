@@ -29,6 +29,8 @@ fn side_drops(i: SideOut, d: vec3f, N: vec3f, c: f32, qx: vec2f, qy: vec2f, free
 }
 
 @group(3) @binding(0) var<uniform> panes: array<PaneNow, 5>;
+/** Share of the light that comes through a loose piece bent; the rest comes straight through. */
+const BENT = 0.3;
 /** The same as long as one of the panes is broken: every cube shows the wood another time, the sides between them are bright with the light from outside. Water stays on whole glass only. */
 @fragment fn sides_broken(i: SideOut) -> @location(0) vec4f {
   let qx = dpdx(i.q); let qy = dpdy(i.q); let px = dpdx(i.p); let py = dpdy(i.p); let d = normalize(i.p - GU.pos.xyz); let N = normalize(i.n + vec3f(0.0, 0.0, 1e-6)); let c = dot(d, N); if (c < 0.03 && i.pane < 8.5) { discard; }
@@ -38,7 +40,7 @@ fn side_drops(i: SideOut, d: vec3f, N: vec3f, c: f32, qx: vec2f, qy: vec2f, free
     let pixel = 500.0 * (length(px) + length(py)); whole = 0.0;
     for (var k = 0u; k < 8u; k++) {
       let r = 0.8 * sqrt((f32(k) + 0.5) / 8.0); let f = f32(k) * 2.39996; let g = pane(i.p + px * (r * cos(f)) + py * (r * sin(f)), which, s, d, pixel * 0.6); if (!g.there) { continue; } if (!g.cracked) { whole += 0.125; continue; }
-      sum += vec4f(mix(gw_look(i.p, normalize(d + g.lean), 0.05) * GLASS_TINT, e * g.light, g.cover), 1.0) * 0.125;
+      sum += vec4f(e * g.light * g.cover + gw_look(i.p, normalize(d + g.lean), 0.05) * GLASS_TINT * (BENT * (1.0 - g.cover)), 1.0 - (1.0 - BENT) * (1.0 - g.cover)) * 0.125;
     }
   }
   if (whole > 0.0 && free > 0.0) { sum += side_drops(i, d, N, c, qx, qy, free) * whole; } return sum;

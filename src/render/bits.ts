@@ -23,26 +23,28 @@ const BIT = 128, FRAME = 160, CORNERS = 18, NOWHERE = 0xffffffff;
 export class Bits implements WorldPart {
   readonly name = 'bits'; /** bits in this picture */ total = 0; private throws: Throws | null = null; private life = -1; private sent = 0; private last = 0; private back = 0; private flying = false; private glowing = false; private moved = false; /** which of the two sets of lists is made now; does the other one hold those of the last picture, with sparks? */ private set = 0; private old = false; private glowed = false; private eye = new Float64Array(3);
   private f = new Float32Array(FRAME / 4); private u = new Uint32Array(this.f.buffer); private listF = new Float32Array(THROWS * 4); private listU = new Uint32Array(this.listF.buffer); private one = new Float32Array(SURVEY); private slots = new Int16Array(SURVEYS).fill(-1); private used = new Uint32Array(SURVEYS); private turn = 0;
-  private uniform!: GPUBuffer; private thrown!: GPUBuffer; private shown!: GPUBuffer; private land!: GPUBuffer; private made!: GPUBuffer[]; private lists!: GPUBuffer[]; private args!: GPUBuffer[]; private moveGroup!: GPUBindGroup[]; private layout!: GPUBindGroupLayout; private none!: GPUTexture; private lie!: GPUBindGroup[]; private shaded!: GPUBindGroup[]; private mirrored!: GPUBindGroup[]; private fly!: GPUBindGroup[]; private glow!: GPUBindGroup[]; private bound: (GPUTexture | null)[] = [];
+  private uniform!: GPUBuffer; private thrown!: GPUBuffer; private shown!: GPUBuffer; private land!: GPUBuffer; private made!: GPUBuffer[]; private lists!: GPUBuffer[]; private args!: GPUBuffer[]; private moveGroup!: GPUBindGroup[]; private layout!: GPUBindGroupLayout; private none!: GPUTexture; /** no mist */ private air!: GPUTexture; private lie!: GPUBindGroup[]; private shaded!: GPUBindGroup[]; private mirrored!: GPUBindGroup[]; private flown!: GPUBindGroup[]; private glow!: GPUBindGroup[]; private bound: (GPUTexture | null)[] = [];
   private clearPipe!: GPUComputePipeline; private movePipe!: GPUComputePipeline; private shadePipe!: GPURenderPipeline; private liePipe!: GPURenderPipeline; private flyPipe!: GPURenderPipeline; private glowPipe!: GPURenderPipeline; private mirrorPipe!: GPURenderPipeline;
+
+  /** the water effects draw the flying bits after their mist, so that a cloud hides only what is behind it */ held = false;
 
   constructor(private R: Renderer) {}
 
   async load(_: Loader) {
     const R = this.R, d = R.gpu.device, U = GPUBufferUsage, { tex, uni, sto, rw } = entry, buf = (label: string, size: number, usage: number) => d.createBuffer({ label, size, usage }), b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     this.uniform = buf('bits', FRAME, U.UNIFORM | U.COPY_DST); this.thrown = buf('bits, throws', MOST_THROWS * THROW * 4, U.STORAGE | U.COPY_DST); this.shown = buf('bits, throws of the picture', THROWS * 16, U.STORAGE | U.COPY_DST); this.land = buf('bits, ground', SURVEYS * SURVEY * 4, U.STORAGE | U.COPY_DST);
-    const two = <T>(f: (k: number) => T) => [0, 1].map(f); this.made = two(() => buf('bits, places', MOST * BIT, U.STORAGE)); this.lists = two(() => buf('bits, lists', MOST * 16, U.STORAGE)); this.args = two(() => bufferOf(d, new Uint32Array([CORNERS, 0, 0, 0, CORNERS, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0]), U.STORAGE | U.INDIRECT, 'bits, draws')); this.none = target(d, { w: 1, h: 1, format: DEPTH, label: 'bits, no depth' });
+    const two = <T>(f: (k: number) => T) => [0, 1].map(f); this.made = two(() => buf('bits, places', MOST * BIT, U.STORAGE)); this.lists = two(() => buf('bits, lists', MOST * 16, U.STORAGE)); this.args = two(() => bufferOf(d, new Uint32Array([CORNERS, 0, 0, 0, CORNERS, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0]), U.STORAGE | U.INDIRECT, 'bits, draws')); this.none = target(d, { w: 1, h: 1, format: DEPTH, label: 'bits, no depth' }); this.air = target(d, { w: 1, h: 1, format: HDR, label: 'bits, no mist' });
     const move = layoutOf(R.gpu, 'bits move', [uni(0, false, 4), sto(1, 4), sto(2, 4), sto(3, 4), rw(4), rw(5), rw(6)]); this.moveGroup = two(s => d.createBindGroup({ label: 'bits move', layout: move, entries: [this.uniform, this.thrown, this.shown, this.land, this.made[s], this.lists[s], this.args[s]].map((q, k) => b(k, q)) }));
-    this.layout = layoutOf(R.gpu, 'bits draw', [uni(0, false, 3), sto(1, 3), sto(2, 1), tex(3, 'depth', '2d', 2), tex(4, 'depth', '2d', 2)]); this.lie = this.groups(0, this.none, this.none); this.shaded = this.groups(3, this.none, this.none); this.mirrored = this.groups(2, this.none, this.none);
+    this.layout = layoutOf(R.gpu, 'bits draw', [uni(0, false, 3), sto(1, 3), sto(2, 1), tex(3, 'depth', '2d', 2), tex(4, 'depth', '2d', 2), tex(5, 'float', '2d', 1), tex(6, 'float', '2d', 1)]); this.lie = this.groups(0, this.none, this.none); this.shaded = this.groups(3, this.none, this.none); this.mirrored = this.groups(2, this.none, this.none);
     const module = shader(d, `${SHARED_GROUND}\nconst LAND_U = ${LAND_U}u; const LAND_V = ${LAND_V}u;\n${code}`, 'bits'), layout = d.createPipelineLayout({ bindGroupLayouts: [R.frameLayout, R.aroundLayout, this.layout] });
     const draw = (name: string, blend: GPUBlendState | undefined, writeMask: number, depthStencil?: GPUDepthStencilState) => d.createRenderPipelineAsync({ label: `bits ${name}`, layout, vertex: { module, entryPoint: `${name}_vs` }, fragment: { module, entryPoint: `${name}_fs`, targets: [{ format: HDR, writeMask, ...(blend ? { blend } : {}) }] }, ...(depthStencil ? { depthStencil } : {}) });
     const sum: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one' }, dim: GPUBlendComponent = { srcFactor: 'zero', dstFactor: 'src-alpha' }, over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
     const compute = (entryPoint: string) => d.createComputePipelineAsync({ label: entryPoint, layout: d.createPipelineLayout({ bindGroupLayouts: [R.frameLayout, move] }), compute: { module, entryPoint } });
     [this.clearPipe, this.movePipe, this.shadePipe, this.liePipe, this.flyPipe, this.glowPipe, this.mirrorPipe] = await Promise.all([compute('clear_lists'), compute('move_bits'), draw('shade', { color: dim, alpha: dim }, 7, depthState(false)), draw('lying', undefined, 15, depthState()), draw('flying', { color: over, alpha: over }, 7), draw('spark', { color: sum, alpha: sum }, 7), draw('spark_mirror', { color: sum, alpha: sum }, 7, depthState())]);
-    R.over.push((enc, _i, picture, front) => this.over(enc, picture, front));
+    R.over.push((enc, _i, picture, front) => { if (!this.held) this.over(enc, picture, front); });
   }
   /** list: 0 what lies, 1 what flies, 2 sparks, 3 what lies and throws a shadow */
-  private groups(list: number, depth: GPUTexture, front: GPUTexture) { return [0, 1].map(s => this.R.gpu.device.createBindGroup({ label: 'bits draw', layout: this.layout, entries: [{ binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: { buffer: this.made[s] } }, { binding: 2, resource: { buffer: this.lists[s], offset: list * MOST * 4, size: MOST * 4 } }, { binding: 3, resource: depth.createView() }, { binding: 4, resource: front.createView() }] })); }
+  private groups(list: number, depth: GPUTexture, front: GPUTexture, mist: readonly [GPUTexture, GPUTexture] = [this.air, this.air]) { return [0, 1].map(s => this.R.gpu.device.createBindGroup({ label: 'bits draw', layout: this.layout, entries: [{ binding: 0, resource: { buffer: this.uniform } }, { binding: 1, resource: { buffer: this.made[s] } }, { binding: 2, resource: { buffer: this.lists[s], offset: list * MOST * 4, size: MOST * 4 } }, { binding: 3, resource: depth.createView() }, { binding: 4, resource: front.createView() }, { binding: 5, resource: mist[0].createView() }, { binding: 6, resource: mist[1].createView() }] })); }
 
   /** Which throws belong into this picture. */
   prepare(i: FrameInput) {
@@ -60,7 +62,7 @@ export class Bits implements WorldPart {
   move(p: GPUComputePassEncoder) {
     if (!this.total || this.moved) return; this.moved = true; const R = this.R, i = R.input!, v = R.main.data, f = this.f, moving = i.dt > 0 && !v.jumped && !i.cut, W = R.opt.width, H = R.opt.height; f.set(v.f.subarray(moving ? 32 : 16, moving ? 48 : 32), 0); for (let k = 0; k < 3; k++) { f[16 + k] = moving ? v.f[68 + k] : 0; f[20 + k] = v.pos[k]; } f[19] = moving ? this.back : 0; f[23] = moving ? i.shutter / Math.max(i.dt, 1 / 240) : 0;
     for (let k = 0; k < 3; k++) { f[36 + k] = this.eye[k] - v.pos[k]; this.eye[k] = v.pos[k]; }
-    f[24] = W; f[25] = H; f[26] = 1 / W; f[27] = 1 / H; f[28] = R.t.depth.width; f[29] = R.t.depth.height; f[30] = i.near ?? .08; f[31] = .04; this.u[32] = this.total; this.u[34] = MOST; R.gpu.queue.writeBuffer(this.uniform, 0, f);
+    f[24] = W; f[25] = H; f[26] = 1 / W; f[27] = 1 / H; f[28] = R.t.depth.width; f[29] = R.t.depth.height; f[30] = i.near ?? .08; f[31] = .04; const m = i.camera, c = i.car; this.u[32] = this.total; this.u[34] = MOST; this.u[39] = i.cockpit ? 1 : 0; f[35] = i.cockpit ? 2.3 : Math.log2(Math.max(Math.hypot(m[12] - c[12], m[13] - c[13], m[14] - c[14]), 1)); R.gpu.queue.writeBuffer(this.uniform, 0, f);
     p.setBindGroup(0, R.group, [R.main.slot * VIEW_BYTES]); p.setBindGroup(1, this.moveGroup[this.set]); p.setPipeline(this.clearPipe); p.dispatchWorkgroups(1); p.setPipeline(this.movePipe); p.dispatchWorkgroups(Math.ceil(this.total / 64));
   }
   /** With no water in the air there is no pass to share. */
@@ -70,9 +72,14 @@ export class Bits implements WorldPart {
   }
   /** Shadows of the larger pieces: when the road is drawn, it comes last. */
   late(pass: GPURenderPassEncoder, v: WorldView) { if (!this.total || !this.old || v.target !== 'main') return; const s = 1 - this.set; pass.setPipeline(this.shadePipe); pass.setBindGroup(1, v.around); pass.setBindGroup(2, this.shaded[s]); pass.drawIndirect(this.args[s], 48); }
-  private over(enc: GPUCommandEncoder, picture: GPUTexture, front: GPUTexture | null) {
-    if (!this.total || !(this.flying || this.glowing)) return; const R = this.R, s = this.set; if (this.bound[0] !== R.t.depth || this.bound[1] !== front) { this.fly = this.groups(1, R.t.depth, front ?? this.none); this.glow = this.groups(2, R.t.depth, front ?? this.none); this.bound = [R.t.depth, front]; }
-    const p = enc.beginRenderPass({ label: 'bits over', colorAttachments: [{ view: picture.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'load', storeOp: 'store' }], timestampWrites: R.timer.pass('bits over') }); p.setBindGroup(0, R.group, [R.main.slot * VIEW_BYTES]); p.setBindGroup(1, R.main.around);
-    p.setBindGroup(2, this.fly[s]); p.setPipeline(this.flyPipe); p.drawIndirect(this.args[s], 16); p.setBindGroup(2, this.glow[s]); p.setPipeline(this.glowPipe); p.drawIndirect(this.args[s], 32); p.end();
+  /** What flies, into a pass over the finished picture. mist = light and distance of the clouds in this picture (fx.ts), if there are any */
+  fly(p: GPURenderPassEncoder, front: GPUTexture | null, mist?: readonly [GPUTexture, GPUTexture]) {
+    if (!this.inAir) return; const R = this.R, s = this.set, now = [R.t.depth, front, mist?.[0] ?? null]; if (now.some((q, k) => q !== this.bound[k])) { this.flown = this.groups(1, R.t.depth, front ?? this.none, mist); this.glow = this.groups(2, R.t.depth, front ?? this.none, mist); this.bound = now; }
+    p.setBindGroup(0, R.group, [R.main.slot * VIEW_BYTES]); p.setBindGroup(1, R.main.around); p.setBindGroup(2, this.flown[s]); p.setPipeline(this.flyPipe); p.drawIndirect(this.args[s], 16); p.setBindGroup(2, this.glow[s]); p.setPipeline(this.glowPipe); p.drawIndirect(this.args[s], 32);
+  }
+  private get inAir() { return this.total > 0 && (this.flying || this.glowing); }
+  /** The same in a pass of its own, when the water effects have none. */
+  over(enc: GPUCommandEncoder, picture: GPUTexture, front: GPUTexture | null) {
+    if (!this.inAir) return; const p = enc.beginRenderPass({ label: 'bits over', colorAttachments: [{ view: picture.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'load', storeOp: 'store' }], timestampWrites: this.R.timer.pass('bits over') }); this.fly(p, front); p.end();
   }
 }

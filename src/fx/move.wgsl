@@ -22,13 +22,17 @@ struct Blob { a: vec4f, b: vec4f, c: vec4f }                               // a:
     if (need < .01) { return; } let n = atomicAdd(&args[1], 1u); if (n >= STREAKS) { return; } let blur = X.lens.x * px * abs(1 - q.now.z * X.lens.y); let light = ambient_mean(amb) * .6 + ambient_eval(amb, vec3f(0, 0, 1)) * .4 + F.sunColor * (F.sun * sun_visible_vertex(rel) * .25);
     streaks[n] = Streak(vec4f(q.now.xy + o, q.now.z, hw + blur * .5), vec4f(q.old.xy - o, q.old.z, need * near * hw / (hw + blur)), vec4f(in_fog(light * tint, s.p), max(min(blur, 12.0), .5))); return;
   }
+  // when a blow has stopped the car, the spray behind it goes on and lands on the tail: half of it is gone at once
+  let ahead = smoothstep(2.0, 6.0, dot(s.v.xy - X.carVel.xy, X.along)); if (hash1(slot * 17u + 9u) < .6 * ahead) { return; }
   let n = u32(clamp(all * 1.1 * X.flame.w, 1, 10)); let blur = X.lens.x * px * abs(1 - q.now.z * X.lens.y); let first = atomicAdd(&args[1], n); if (first + n > STREAKS) { return; }
   let c = air_light(s.p, rel, s.p.z - d.p.z, .72); let fog = fog_between(V.cam, s.p); let up = normalize(cross(d.d, vec3f(d.d.y, -d.d.x, .3))); let side = cross(d.d, up); dice = hash_u(slot * 13u + 5u);
   for (var k = 0u; k < n; k++) {
     var o = vec2f(0); if (k > 0u) { let r = d.d * (gauss() * far * .10 + .008 * gauss()) + up * (gauss() * far * .042) + side * (gauss() * far * .042); o = vec2f(dot(r, V.right), dot(r, V.up)) * per; }
     let big = exp(.35 * gauss()); var half = max(d.r * big * px, .5); let area = (way + half * 1.6) * half * 2; var need = all / f32(n) * big / area; let grown = clamp(need / .8, 1, 2.2); need = 1 - exp(-need / grown); let shine = roll();
+    // a drop that hangs in the picture is a lens and not a streak: one sees through it, and only a few of them flash
+    let hangs = max(1 - smoothstep(2.0, 12.0, way / half), ahead); need *= 1 - .6 * hangs;
     // out of focus: wider, softer, thinner
-    half *= grown; let soft = min(blur, 24.0); need *= half / (half + soft); streaks[first + k] = Streak(vec4f(q.now.xy + o, q.now.z, half + soft * .5), vec4f(q.old.xy + o, q.old.z, need * near), vec4f(mix(c * (.5 + 1.2 * shine * shine), fog.sky + fog.sun, fog.amount), max(soft, .5)));
+    half *= grown; let soft = min(blur, 24.0); need *= half / (half + soft); streaks[first + k] = Streak(vec4f(q.now.xy + o, q.now.z, half + soft * .5), vec4f(q.old.xy + o, q.old.z, need * near), vec4f(mix(c * mix(.5 + 1.2 * shine * shine, .22 + 1.5 * pow(shine, 6.0), hangs), fog.sky + fog.sun, fog.amount), max(soft, .5)));
   }
 }
 
@@ -50,11 +54,16 @@ fn drift(m: Puff, a: f32) -> vec3f {
   put_blob(p, (p - drift(m, max(a - .012, 0))) / .012, r, m.w * exp(-a / 1.1) * smoothstep(0, .05, a) * (1 - smoothstep(m.life * .75, m.life, a)), vec2f(.5 + r, 2.8 + 2 * r), p.z - m.p.z, select(vec3f(1), vec3f(.10, .095, .09), m.kind == 16u), hash1(slot * 31u + 7u));
 }
 /** A parcel of mist for the drawing. r = its size, area = what its drops cover together, near = distances between which it fades in before the lens, chance = its own pattern, + 1: hardly torn. */
-fn put_blob(p: vec3f, vel: vec3f, r: f32, area: f32, near: vec2f, height: f32, tint: vec3f, chance: f32) {
-  let rel = p - V.cam; let q = seen(rel, vel); if (!q.ok) { return; } let px = X.mist.x * .5 / (V.tanX * q.now.z); var s = r * px; let hs = X.mist.xy * .5; let way = (q.now.xy - q.old.xy) * hs; let mid = (q.now.xy + q.old.xy) * .5; let l = length(way); let small = max(s, .8); let long = sqrt(small * small + l * l / 12); let reach = vec2f(long * 2.6 + 1) / hs; if (any(abs(mid) > 1 + reach)) { return; }
-  let tau = area * smoothstep(near.x, near.y, q.now.z) * px * px / (6.2831853 * small * long); if (tau < .0006) { return; }
-  let n = atomicAdd(&args[5], 1u); if (n >= PUFFS) { return; }
-  let e = select(vec2f(1, 0), way / max(l, 1e-4), l > .01); let c = in_fog(air_light(p, rel, height, .55) * tint, p); blobs[n] = Blob(vec4f(mid, log2(q.now.z) - X.lens.z, r / q.now.z * 1.4427), vec4f(e * long / hs, small, chance), vec4f(c, tau));
+fn put_blob(p: vec3f, vel: vec3f, r: f32, area: f32, near: vec2f, height: f32, tint: vec3f, chance: f32) { put_long(p, vel, vec3f(0), r, area, near, height, tint, chance); }
+/** The same, drawn out in the world: from p - reach to p + reach. */
+fn put_long(p: vec3f, vel: vec3f, reach: vec3f, r: f32, area: f32, near: vec2f, height: f32, tint: vec3f, chance: f32) {
+  let rel = p - V.cam; let q = seen(rel, vel); if (!q.ok) { return; } let px = X.mist.x * .5 / (V.tanX * q.now.z); let small = max(r * px, .8); let hs = X.mist.xy * .5; let way = (q.now.xy - q.old.xy) * hs; let mid = (q.now.xy + q.old.xy) * .5; var long = sqrt(small * small + dot(way, way) / 12); var thin = small; var e = select(vec2f(1, 0), normalize(way + 1e-9), dot(way, way) > 1e-4);
+  let head = V.viewProjStill * vec4f(rel + reach, 1); let tail = V.viewProjStill * vec4f(rel - reach, 1); if (dot(reach, reach) > 1e-6 && min(head.w, tail.w) > .1) {
+    // both ways together make an ellipse
+    let run = (head.xy / head.w - tail.xy / tail.w) * hs; let xx = small * small + (way.x * way.x + run.x * run.x) / 12; let yy = small * small + (way.y * way.y + run.y * run.y) / 12; let xy = (way.x * way.y + run.x * run.y) / 12; let half = (xx + yy) * .5; let far = length(vec2f((xx - yy) * .5, xy)); let turn = .5 * atan2(2 * xy, xx - yy + 1e-6); long = sqrt(half + far); thin = sqrt(max(half - far, .64)); e = vec2f(cos(turn), sin(turn));
+  }
+  let rim = vec2f(long * 2.6 + 1) / hs; if (any(abs(mid) > 1 + rim)) { return; } let tau = area * smoothstep(near.x, near.y, q.now.z) * px * px / (6.2831853 * thin * long); if (tau < .0006) { return; }
+  let n = atomicAdd(&args[5], 1u); if (n >= PUFFS) { return; } let c = in_fog(air_light(p, rel, height, .55) * tint, p); blobs[n] = Blob(vec4f(mid, log2(q.now.z) - X.lens.z, r / q.now.z * 1.4427), vec4f(e * long / hs, thin, chance), vec4f(c, tau));
 }
 
 /** Not more than there is room for. */

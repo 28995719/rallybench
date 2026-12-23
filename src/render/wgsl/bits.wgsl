@@ -8,8 +8,8 @@ struct BitsFrame {
   cam: vec3f, gain: f32,            // place of the main camera, exposure / time since the last picture
   size: vec4f,                      // picture that the flying ones are drawn into: width, height, 1 / both
   inner: vec4f,                     // size of the depth of the world, near planes of world and bonnet
-  total: u32, shown: u32, room: u32, pad: u32,     // bits and throws of this picture, places per list
-  last: vec3f, pad2: u32,           // where the main camera was in the last picture, seen from its place now
+  total: u32, shown: u32, room: u32, far: f32,     // bits and throws of this picture, places per list; log2 of the distance of the car, from which the mist counts
+  last: vec3f, seat: u32,           // where the main camera was in the last picture, seen from its place now; 1 = it is in the cabin
 }
 struct Throw {
   at: vec3f, force: f32,            // place in the world
@@ -34,10 +34,12 @@ struct Bit {
   color: vec3f, ground: u32,        // way up from the ground where it lies, packed
 }
 
-const SPARK = 0u; const CRUMB = 1u; const SHARD = 2u; const PAINT = 3u; const PLASTIC = 4u; const SPLINTER = 5u; const BARK = 6u; const CLOD = 7u; const CHIP = 8u; const LEAF = 9u;
+const SPARK = 0u; const CRUMB = 1u; const SHARD = 2u; const PAINT = 3u; const PLASTIC = 4u; const SPLINTER = 5u; const BARK = 6u; const CLOD = 7u; const CHIP = 8u; const LEAF = 9u; const DROP = 10u;
 const NOWHERE = 0xffffffffu; const FALL = 9.81;
 /** Bent sheets without a thickness that one could see. */
-fn is_plate(kind: u32) -> bool { return kind == PAINT || kind == LEAF; }
+fn is_plate(kind: u32) -> bool { return kind == PAINT || kind == LEAF || is_glass(kind); }
+/** Pieces of glass: clear in the middle, pale and bright where they are broken. */
+fn is_glass(kind: u32) -> bool { return kind == CRUMB || kind == SHARD; }
 /** Broken pieces of plastic and bark: a bent sheet with a broken edge all round. */
 fn is_piece(kind: u32) -> bool { return kind == PLASTIC || kind == BARK; }
 /** Stones and lumps of dirt with sides at all angles. Everything else is a small block. */
@@ -105,47 +107,59 @@ fn tilt(h: u32) -> f32 { return .18 * rnd(h, 51u); }
 fn rests(half: vec3f, h: u32) -> f32 { return half.z + .75 * half.x * tilt(h); }
 /** Sizes: many small ones, few large ones (their number falls with s^-p). */
 fn grade(r: f32, small: f32, large: f32, p: f32) -> f32 { let e = 1 - p; let a = pow(small, e); return pow(a + r * (pow(large, e) - a), 1 / e); }
-/** What a blow squeezes out between car and obstacle goes to both sides and upwards. Neighbours fly together: jet is the same number for a handful of them. */
-fn fan(t: Throw, h: u32, jet: u32) -> vec3f { let a = mix(rnd(jet, 20u), rnd(h, 20u), .4) * 2 - 1; let b = mix(rnd(jet, 21u), rnd(h, 21u), .5); return normalize(t.along * (a * 1.8) + vec3f(0, 0, .05 + b) + t.n * (.1 - .6 * t.past + (.5 + .3 * t.past) * rnd(h, 22u))); }
+/** What a blow squeezes out between car and obstacle: a crown around the place of contact. Most of it goes up over the edge of the bonnet, the rest to both sides; a part comes back over the bonnet, and past a trunk a part flies on. From the ground it goes up to all sides. Neighbours fly together: jet is the same number for a handful of them. */
+fn fan(t: Throw, h: u32, jet: u32) -> vec3f {
+  let a = mix(rnd(jet, 20u), rnd(h, 20u), .3) * 2 - 1; let back = rnd(h, 22u); let c = cross(t.along, t.n);
+  if (t.n.z > .7) { let turn = 6.2832 * rnd(jet, 21u) + 1.6 * sway(h, 21u); return normalize(t.along * cos(turn) + c * sin(turn) + t.n * (.35 + .9 * back)); }
+  let turn = 1.5708 + 1.75 * a * sqrt(abs(a)); let lift = mix(.75, 1.15, rnd(jet, 21u)); return normalize(t.along * cos(turn) + vec3f(0, 0, sin(turn) * lift) + t.n * mix(select(.10, -.55, t.past > .5), .80, back));
+}
+/** How much of the speed of the car a bit keeps: most of them hardly any, some fly on almost as fast. */
+fn keeps(h: u32) -> f32 { return select(.12 * rnd(h, 9u), .25 + .6 * rnd(h, 9u), rnd(h, 13u) < .3); }
 
 fn start(t: Throw, h: u32, jet: u32) -> Start {
   var s: Start; let r = vec4f(rnd(h, 0u), rnd(h, 1u), rnd(h, 2u), rnd(h, 3u)); let q = vec4f(rnd(h, 4u), rnd(h, 5u), rnd(h, 6u), rnd(h, 7u)); let up = vec3f(0, 0, 1);
-  s.p = t.along * ((r.x * 2 - 1) * t.span.x) + up * ((r.y * 2 - 1) * t.span.y) + t.n * (r.z * t.span.z); s.late = t.late * q.x * q.x; let hard = (.9 + 1.2 * sqrt(t.force)) * (.15 + 1.4 * r.w * r.w * r.w);
+  s.p = t.along * ((r.x * 2 - 1) * t.span.x) + up * ((r.y * 2 - 1) * t.span.y) + t.n * (r.z * t.span.z); s.late = t.late * q.x * q.x; let hard = (.9 + 1.2 * sqrt(t.force)) * (.32 + 1.25 * r.w * r.w); let way = fan(t, h, jet);
+  // it comes out at the rim of the dent and not from under the car
+  if (t.n.z < .7) { s.p += way * vec3f(1, 1, 1.3) * (t.span.x * .5 + .012 * min(t.force, 12.0)); }
   switch (t.kind) {
     case CRUMB: {
-      // toughened glass, 4 mm thick: hundreds of crumbs that pour out of the frame, a few still hang together
+      // toughened glass, 4 mm thick: hundreds of crumbs that pour out of the frame, many still hang together in twos and fives
       let pane = cross(t.along, t.n); s.p = t.along * ((r.x * 2 - 1) * t.span.x) + pane * ((r.y * 2 - 1) * t.span.y) + t.n * .03;
-      let one = grade(q.y, .0024, .0056, 2.2) * select(1.0, 2.4, rnd(h, 8u) > .955); s.half = vec3f(one * (.8 + .6 * q.z), one * (.7 + .5 * q.w), .0020);
+      let one = grade(q.y, .0030, .0170, 2.2); s.half = vec3f(one * (.9 + .5 * q.z), one * (.6 + .5 * q.w), .0020);
       s.v = t.vel * (.84 + .16 * rnd(h, 9u)) + t.n * (.45 + (.5 + 1.5 * t.force) * r.w * r.w) + t.along * (.8 * sway(h, 10u) + .5 * sway(jet, 11u)) + up * (.7 * sway(h, 12u) + .3);
-      s.air = .035 + .05 * q.y; s.bounce = .22 + .24 * q.z; s.rub = .3; s.spin = 12 + 50 * q.w; s.low = s.half.z;
+      s.air = .035 + .05 * q.y; s.bounce = .22 + .24 * q.z; s.rub = .3; s.spin = 8 + 26 * q.w; s.low = rests(s.half, h);
     }
     case SHARD: {
-      let one = grade(q.y, .0022, .019, 2.1); s.half = vec3f(one, one * (.35 + .5 * q.z), .0011); s.v = t.vel * (.75 * r.w) + (fan(t, h, jet) + t.n * .5) * (hard * .9);
-      s.air = .12; s.bounce = .2 + .2 * q.w; s.rub = .35; s.spin = 10 + 40 * q.w; s.low = s.half.z;
+      let one = grade(q.y, .0022, .019, 2.1); s.half = vec3f(one, one * (.35 + .5 * q.z), .0011); s.v = t.vel * keeps(h) + (way + t.n * .3) * hard;
+      s.air = .12; s.bounce = .2 + .2 * q.w; s.rub = .35; s.spin = 8 + 30 * q.w; s.low = rests(s.half, h);
     }
     case PAINT: {
-      let one = grade(q.y, .0014, .012, 2.3); s.half = vec3f(one, one * (.3 + .6 * q.z), .0003); s.curl = (.25 + 2.1 * q.w * q.w) * select(1.0, -1.0, rnd(h, 8u) < .5); s.v = t.vel * (.8 * rnd(h, 9u) * rnd(h, 13u)) + fan(t, h, jet) * hard;
+      let one = grade(q.y, .0014, .011, 2.4); s.half = vec3f(one, one * (.3 + .6 * q.z), .0003); s.curl = (.25 + 2.1 * q.w * q.w) * select(1.0, -1.0, rnd(h, 8u) < .5); s.v = t.vel * keeps(h) + way * (hard * 1.15);
       s.air = .35 + .5 * q.x; s.bounce = .1; s.rub = .6; s.spin = 8 + 26 * q.w; s.low = .0008;
     }
     case PLASTIC: {
-      // shards of bumper and grille: 3 mm thick, most of them no larger than a fingernail, a few as long as a finger
-      let one = grade(q.y, .005, .066, 1.4); s.half = vec3f(one, one * (.32 + .55 * q.z), .0015); s.curl = (.35 + 1.3 * q.x * q.x) * select(1.0, -1.0, rnd(h, 8u) < .55); s.v = t.vel * (.85 * rnd(h, 9u) * rnd(h, 13u)) + fan(t, h, jet) * ((.9 + 1.2 * sqrt(t.force)) * (.3 + 1.1 * r.w * r.w) * (1 - 3.5 * one));
+      // shards of bumper and grille: 3 mm thick, most of them no larger than a fingernail, some as long as a finger; a hard blow breaks out a handful of long strips as well
+      let strip = rnd(h, 14u) < .06 * smoothstep(3.0, 9.0, t.force); let one = select(grade(q.y, .0055, .060, 1.65), .07 + .09 * q.y * q.y, strip); s.half = vec3f(one, one * select(.32 + .55 * q.z, .16 + .26 * q.z, strip), .0015); s.curl = (.35 + 1.3 * q.x * q.x) * select(1.0, -1.0, rnd(h, 8u) < .55); s.v = t.vel * (keeps(h) * .8) + way * (hard * (1 - 2.6 * one));
       s.air = .16; s.bounce = .28; s.rub = .4; s.spin = 5 + 17 * q.w; s.low = rests(s.half, h);
     }
     case SPLINTER: {
       // the tree stands still, but the car takes its bark and wood along for a moment
-      let one = grade(q.y, .004, .045, 2.0); s.half = vec3f(one, .0007 + .06 * one * (.4 + q.z), 0); s.half.z = s.half.y * (.4 + .5 * q.w); s.v = t.vel * (.45 * rnd(h, 9u) * r.w) + fan(t, h, jet) * (hard * 1.35);
+      let one = grade(q.y, .004, .045, 2.0); s.half = vec3f(one, .0007 + .06 * one * (.4 + q.z), 0); s.half.z = s.half.y * (.4 + .5 * q.w); s.v = t.vel * (.3 * rnd(h, 9u) * r.w) + way * (hard * 1.2);
       s.air = .2 + .15 * q.x; s.bounce = .22; s.rub = .5; s.spin = 6 + 22 * q.w; s.low = s.half.z;
     }
     case BARK: {
-      let one = grade(q.y, .004, .034, 2.0); s.half = vec3f(one, one * (.3 + .5 * q.z), .0012 + .03 * one); s.curl = (.2 + .8 * q.w) * select(1.0, -1.0, rnd(h, 8u) < .5); s.v = t.vel * (.4 * rnd(h, 9u) * r.w) + fan(t, h, jet) * (hard * 1.1);
+      let one = grade(q.y, .004, .034, 2.0); s.half = vec3f(one, one * (.3 + .5 * q.z), .0012 + .03 * one); s.curl = (.2 + .8 * q.w) * select(1.0, -1.0, rnd(h, 8u) < .5); s.v = t.vel * (.3 * rnd(h, 9u) * r.w) + way * hard;
       s.air = .3; s.bounce = .12; s.rub = .6; s.spin = 5 + 18 * q.w; s.low = rests(s.half, h);
     }
     case CLOD, CHIP: {
       // dirt out of the wheel arches keeps most of the speed of the car, earth and stone fly to the sides
       let earth = t.kind == CLOD; let one = grade(q.y, .0012, select(.007, .011, earth), 2.8); s.half = one * vec3f(.8 + .5 * q.z, .7 + .4 * q.w, .55 + .35 * q.x);
-      s.v = select(t.vel * (.4 * rnd(h, 9u)) + fan(t, h, jet) * (hard * 1.2), t.vel * (.45 + .5 * rnd(h, 9u)) + vec3f(sway(h, 12u), sway(h, 13u), -.4 * r.w) * (.6 + .25 * t.force), t.own > .5);
+      s.v = select(t.vel * (keeps(h) * .6) + way * (hard * 1.1), t.vel * (.45 + .5 * rnd(h, 9u)) + vec3f(sway(h, 12u), sway(h, 13u), -.4 * r.w) * (.6 + .25 * t.force), t.own > .5);
       s.air = .05 + .06 * q.x; s.bounce = select(.35, .08, earth); s.rub = select(.3, .65, earth); s.spin = 8 + 25 * q.w; s.low = s.half.z * .8;
+    }
+    case DROP: {
+      // water off the wet car and the wet bark: the smaller the sooner the air stops it
+      let one = grade(q.y, .0007, .0032, 2.0); s.half = vec3f(one * (1 + .8 * q.z), one, one); s.v = t.vel * (keeps(h) * .5) + way * (hard * 1.3); s.air = .0011 / one * (.7 + .6 * q.x); s.bounce = 0; s.rub = .95; s.spin = 9 * q.w; s.low = .001;
     }
     default: {
       // leaves that the blow has shaken from the tree
@@ -157,12 +171,13 @@ fn start(t: Throw, h: u32, jet: u32) -> Start {
 }
 
 fn turned(v: vec3f, axis: vec3f, a: f32) -> vec3f { let c = cos(a); return v * c + cross(axis, v) * sin(a) + axis * (dot(axis, v) * (1 - c)); }
-const WHITE = vec3f(.50, .495, .475); const BLUE = vec3f(.014, .018, .060); const RED = vec3f(.27, .011, .013); const DIRT = vec3f(.047, .036, .026); const BLACK = vec3f(.018, .018, .019);
+const WHITE = vec3f(.50, .495, .475); const BLUE = vec3f(.014, .018, .060); const RED = vec3f(.27, .011, .013); const DIRT = vec3f(.047, .036, .026); const BLACK = vec3f(.027, .027, .028);
 /** Colour of a piece and how rough it is. */
 fn stuff(t: Throw, h: u32, size: f32) -> vec4f {
   let r = rnd(h, 40u); let own = .78 + .3 * rnd(h, 41u); let m = rnd(h, 42u);
   switch (t.kind) {
-    case CRUMB: { return vec4f(.80, .93, .88, .1); }
+    case CRUMB: { return vec4f(.55, .62, .575, .1); }
+    case DROP: { return vec4f(1, 1, 1, .1); }
     case SHARD: { return vec4f(t.tint, .1); }
     case PAINT, PLASTIC: { if (r < t.tint.z + .2 * smoothstep(.02, .05, size)) {   // more of the large shards are black, they come from behind the painted shell
       return vec4f(BLACK * own, .5); } let q = (r - t.tint.z) / (1 - t.tint.z); let c = select(select(RED, BLUE, q < t.tint.x + t.tint.y), WHITE, q < t.tint.x); return vec4f(mix(c * own, DIRT, .35 * m * m), .34); }
@@ -188,20 +203,33 @@ fn spark(t: Throw, w: Shown, i: u32, j: u32) {
   let x = age / life; let heat = rnd(h, 21u); var b: Bit; b.at = rel; b.kind = SPARK; b.vel = was.p - now.p; b.half = vec3f(size); b.color = mix(vec3f(1, .36 + .20 * heat, .06 + .13 * heat), vec3f(1, .24, .03), sqrt(x)); b.light = mix(vec3f(1, .22, .018), vec3f(1, .10, .004), x); b.alpha = (1 - x) * (.7 + 2.6 * heat * (1 - x)); made[i] = b; put(2u, i);
 }
 
+/** Is a flying bit worth drawing? Most crumbs are so small and fast that their streak covers next to nothing, and from the seat doors, roof and dashboard hide all that is not in front of a window. */
+fn worth(rel: vec3f, v: vec3f, half: vec3f) -> bool {
+  let now = V.viewProjStill * vec4f(rel, 1); let was = X.prevVP * vec4f(rel - v * X.back + X.camStep, 1); if (now.w < .12 || was.w < .06) { return false; }
+  let e = half.xy * X.size.x / (2 * V.tanX * now.w); let way = length((now.xy / now.w - was.xy / was.w) * .5 * X.size.xy) * X.gain; let r = max(e.x, .5); if (min(e.x * 2, 1.0) * min(e.y * 2, 1.0) * r / (r + way * .5) < .006) { return false; }
+  if (X.seat == 0u) { return true; }
+  // where the line from the eye to the bit leaves the cabin: at a side, at the slanted windscreen or at the rear
+  let o = V.cam - F.carPos; let a = vec3f(dot(o, F.carX), dot(o, F.carY), dot(o, F.carZ)); let d = vec3f(dot(rel, F.carX), dot(rel, F.carY), dot(rel, F.carZ)); var t = (sign(d.x) * .70 - a.x) / select(d.x, 1e-4, abs(d.x) < 1e-4);
+  if (d.y + d.z > 1e-4) { t = min(t, (1.65 - a.y - a.z) / (d.y + d.z)); } if (d.y < -1e-4) { t = min(t, (-1.64 - a.y) / d.y); } let z = a.z + d.z * t; return t < 1 && z > .82 && z < 1.48;
+}
+
 @compute @workgroup_size(64) fn move_bits(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x; if (i >= X.total) { return; } var lo = 0u; var hi = X.shown; while (hi - lo > 1u) { let m = (lo + hi) / 2u; if (shown[m].first <= i) { lo = m; } else { hi = m; } }
   let w = shown[lo]; let t = throws[w.which]; let j = i - w.first; if (t.kind == SPARK) { spark(t, w, i, j); return; }
   let h = hash_u(t.seed + j * 131u); let s = start(t, h, hash_u(t.seed + 77u + (j / 9u) * 977u)); let age = w.age - s.late; if (age < 0) { return; } let m = pose(t, w.land, s, age, h); if (!m.inside) { return; }
   let rel = (t.at - V.cam) + m.p; for (var k = 0; k < 6; k++) { if (dot(V.planes[k].xyz, rel) + V.planes[k].w < -.12 - .1 * length(rel) * f32(m.since >= 0)) { return; } }   // what lies is drawn one picture later, when the camera has turned
-  var b: Bit; b.at = rel; b.vel = m.v * f32(m.since < 0); b.kind = t.kind; b.seed = h; b.half = s.half; b.curl = s.curl; b.alpha = 1 - smoothstep(.06, .25, m.since);
+  // what would fly through the cabin has met the glass or the roof
+  if (m.since < 0 && t.kind != CRUMB) { let o = rel + V.cam - F.carPos; let c = vec3f(dot(o, F.carX), dot(o, F.carY), dot(o, F.carZ)); if (abs(c.x) < .80 && c.y > -1.8 && c.y < .75 && c.z > .25 && c.z < min(1.42, .95 + (.75 - c.y) * .62)) { return; } }
+  var b: Bit; b.at = rel; b.vel = m.v * f32(m.since < 0); b.kind = t.kind; b.seed = h; b.half = s.half; b.curl = s.curl; b.alpha = (1 - smoothstep(.06, .25, m.since)) * select(1.0, F.wet, t.kind == DROP);
   // it lies as the ground lets it, on a rough road never quite flat; before that it has turned about one axis
   let lean = rnd(h, 50u) * 6.2832; let up = normalize(m.up + vec3f(cos(lean), sin(lean), 0) * tilt(h)); let a = rnd(h, 52u) * 6.2832; let u = basis(up); let x = u[0] * cos(a) + u[1] * sin(a);
   let axis = normalize(vec3f(sway(h, 53u), sway(h, 54u), .5 * sway(h, 55u)) + cross(vec3f(0, 0, 1), s.v) * .06 + 1e-4); b.x = turned(x, axis, -m.left); b.z = turned(up, axis, -m.left);
   // soft light of the wood; on the ground it follows the shade that is baked into the road. Close to the lamps of the car it is limited, or the bits would be blinding
   let c = soft_fetch(m.sd, max(m.height, .03)); let near = 1 - smoothstep(.1, .5, m.height); let level = lum(c.e) * (1 + c.g.z + c.g.w * .6667); let here = clamp(lum(ground_light(m.sd, 0)) / max(level, 1e-5), .35, 1.5) * beside_sky(rel);
   b.light = c.e * mix(1, here, near) * (1 + vec3f(c.tint.x, 0, c.tint.y) * .6); let lamps = beside_lamps(rel, vec3f(0, 0, 1), 1); b.light += lamps * min(1, .3 / max(lamps.r, 1e-4)); b.g = c.g; b.sun = sun_visible_vertex(rel); let mat = stuff(t, h, s.half.x); b.color = mat.rgb; b.rough = mat.a; b.ground = pack2x16snorm(m.up.xy); made[i] = b;
+  if (t.kind == DROP && (m.since >= 0 || F.wet < .05)) { return; }
   // it is drawn with the world from the moment it lies, and over the picture until the anti-aliasing has got used to it
-  if (m.since >= 0) { put(0u, i); if (is_piece(t.kind) && s.half.x > .005 && dot(rel, rel) < 625) { put(3u, i); } } if (m.since < .25) { put(1u, i); }
+  if (m.since >= 0) { put(0u, i); if (is_piece(t.kind) && s.half.x > .005 && dot(rel, rel) < 625) { put(3u, i); } } if (m.since < .25 && worth(rel, b.vel, s.half)) { put(1u, i); }
 }
 
 // ---------------------------------------------------------------- how they look
@@ -210,6 +238,8 @@ fn spark(t: Throw, w: Shown, i: u32, j: u32) {
 @group(2) @binding(2) var<storage, read> order: array<u32>;
 @group(2) @binding(3) var worldDepth: texture_depth_2d;
 @group(2) @binding(4) var frontDepth: texture_depth_2d;
+@group(2) @binding(5) var mistLight: texture_2d<f32>;                      // clouds of this picture as in fx/draw.wgsl
+@group(2) @binding(6) var mistWhere: texture_2d<f32>;
 
 struct BitOut {
   @builtin(position) pos: vec4f,
@@ -317,26 +347,30 @@ fn shine(b: Bit, n: vec3f, rel: vec3f, c: vec3f, rough: f32, coat: f32) -> vec3f
   if (F.sun > 0 && NoL > 0) { o += e * NoL * (c / PI + fresnel1(.034, VoH) * ggx(NoH, NoL, NoV, max(rough, .3)) + coat * .85 * fresnel1(.02, VoH) * min(ggx(NoH, NoL, NoV, .2), 30)); }
   return o;
 }
-/** Light that any other bit sends to the camera. n = normal of this side, back = lower side of a plate, face = number of the side. */
-fn bit_light(b: Bit, n: vec3f, rel: vec3f, back: bool, face: u32) -> vec3f {
-  if (b.kind == CRUMB || b.kind == SHARD) {
-    // glass: one side mirrors the sky, the next one shows light that has been bent inside it, another one hardly anything
+/** Light that any other bit sends to the camera. n = normal of this side, back = lower side of a plate, rim = how much of the broken edge of glass is seen here. */
+fn bit_light(b: Bit, n: vec3f, rel: vec3f, back: bool, rim: f32) -> vec3f {
+  if (is_glass(b.kind)) {
+    // one sees through it (hides); its broken edge is pale and catches the light from all sides, now and then its face mirrors the sky
     let v = normalize(-rel); let NoV = max(dot(n, v), .03); let e = F.sunColor * (F.sun * b.sun); let l = F.sunDir; let NoL = dot(n, l); let NoH = sat(dot(n, normalize(l + v))); let r = reflect(-v, n);
-    let f = fresnel1(.042, NoV); let k = rnd(b.seed, 110u + face); let m = rnd(b.seed, 120u + face); var c = soft_eval(b.light, b.g, normalize(vec3f(n.xy * .6, .8))) * b.color * (.035 + .62 * k * k * k) * (1 - f) + cube_at(rel, normalize(r + vec3f(0, 0, .05)), 1.4) * f;
+    let f = fresnel1(.042, NoV); let k = rnd(b.seed, 110u); let m = rnd(b.seed, 120u); var c = soft_eval(b.light, b.g, normalize(vec3f(n.xy * .6, .8))) * b.color * mix(.10 + .25 * k * k, .5 + 1.4 * k * k * k, rim) * (1 - f) + cube_at(rel, normalize(r + vec3f(0, 0, .05)), 1.4) * f;
     if (F.sun > 0 && b.sun > 0) { c += e * (min(f * ggx(NoH, max(NoL, .02), NoV, .13) * max(NoL, 0), 1.6) + (.5 * smoothstep(.985, 1.0, dot(normalize(n * (m * 1.4) - l), -v)) + .03 * m) * b.color); } return c;
   }
+  if (b.kind == DROP) { return soft_eval(b.light, b.g, vec3f(0, 0, 1)) * (.25 + .7 * rnd(b.seed, 64u) * rnd(b.seed, 65u)); }
   let bare = b.kind == PAINT && back; var o = shine(b, n, rel, select(b.color, vec3f(.17, .165, .155), bare), select(b.rough, .6, bare), .7);
   if (b.kind == LEAF && F.sun > 0) { let through = -dot(n, F.sunDir); if (through > 0) { o += F.sunColor * (F.sun * b.sun * through * .25) * b.color * vec3f(1.4, 1.3, .7); } } return o;
 }
+/** How much of what is behind it a bit hides. */
+fn hides(kind: u32, rim: f32) -> f32 { return select(select(1.0, mix(.22, .92, rim), is_glass(kind)), .6, kind == DROP); }
+/** The broken edge of a piece of glass: a millimetre or two, never less than a pixel, but from far away paler, or all pieces would be equal white dots. d = distance to its outline, w = by how much that changes from pixel to pixel. */
+fn rim_at(d: f32, w: f32) -> f32 { return sat(.5 + (d + max(.0014, .9 * w)) / w) * mix(min(.0014 / (.9 * w), 1.0), 1.0, .45); }
 /** Distance to the edge of an irregular plate, metres, > 0 outside. */
 fn outline(p: vec2f, b: Bit) -> f32 {
   let H = b.half.xy; let q = p / H; let small = min(H.x, H.y); if (b.kind == LEAF) { return (length(vec2f(q.x, q.y / max(1 - .45 * q.x * q.x - .25 * q.x, .05))) - 1) * small; }
   var d = max(abs(q.x), abs(q.y)) - 1; for (var k = 0u; k < 5u; k++) { let a = (f32(k) + .9 * rnd(b.seed, 90u + k)) * 1.25664; d = max(d, dot(q, vec2f(cos(a), sin(a))) - .38 - .55 * rnd(b.seed, 96u + k)); } return d * small;
 }
 /** The bit at this pixel; the derivatives of the place give the normal of the flat sides. */
-fn bit_seen(i: BitOut, b: Bit, dx: vec3f, dy: vec3f) -> vec3f {
-  let plate = is_plate(b.kind); var n = normalize(i.n); if (!plate) { n = normalize(cross(dx, dy) + vec3f(0, 0, 1e-12)); } let back = dot(n, i.rel) > 0; if (back) { n = -n; }
-  let a = abs(vec3f(dot(n, b.x), dot(n, cross(b.z, b.x)), dot(n, b.z))); let face = select(select(2u, 1u, a.y > a.z), 0u, a.x > a.y && a.x > a.z); return bit_light(b, n, i.rel, back && plate, face);
+fn bit_seen(i: BitOut, b: Bit, dx: vec3f, dy: vec3f, rim: f32) -> vec3f {
+  let plate = is_plate(b.kind); var n = normalize(i.n); if (!plate) { n = normalize(cross(dx, dy) + vec3f(0, 0, 1e-12)); } let back = dot(n, i.rel) > 0; if (back) { n = -n; } return bit_light(b, n, i.rel, back && plate, rim);
 }
 
 // ---------------------------------------------------------------- what lies on the ground, drawn like the road
@@ -348,10 +382,10 @@ fn bit_seen(i: BitOut, b: Bit, dx: vec3f, dy: vec3f) -> vec3f {
 /** Noise whose values are spread evenly in every 3 x 3 pixels, the size of the window that the anti-aliasing looks at. */
 fn bit_noise(pix: vec2f) -> f32 { let p = floor(pix) + 5.588238 * f32(F.frame & 63u); return fract(52.9829189 * fract(dot(p, vec2f(.06711056, .00583715)))); }
 @fragment fn lying_fs(i: BitOut) -> @location(0) vec4f {
-  var b = bits[i.id]; let dx = dpdx(i.rel); let dy = dpdy(i.rel); if (i.cover < bit_noise(i.pos.xy)) { discard; }
+  var b = bits[i.id]; let dx = dpdx(i.rel); let dy = dpdy(i.rel); let d = outline(i.at.xy, b); let rim = rim_at(d, max(fwidth(d), 1e-6)); let h = hides(b.kind, rim); if (i.cover * h < bit_noise(i.pos.xy)) { discard; }
   if (is_piece(b.kind)) { b.at = earlier(b); cut_out(b); let y = cross(b.z, b.x); let o = into(b, y, i.rel - b.at); let d = into(b, y, normalize(i.rel)); let m = meet(o, d, bend(b), b.half.z, jags(b)); if (m.side > 1) { discard; } return vec4f(piece_light(b, y, m, o.xy + d.xy * m.t, i.rel), 1); }
   if (is_lump(b.kind)) { b.at = earlier(b); let y = cross(b.z, b.x); let m = meet_lump(into(b, y, i.rel - b.at), into(b, y, normalize(i.rel)), b); if (m.side > 1) { discard; } return vec4f(lump_light(b, y, m, i.rel), 1); }
-  if (is_plate(b.kind) && outline(i.at.xy, b) > 0) { discard; } return vec4f(bit_seen(i, b, dx, dy), 1);
+  if (is_plate(b.kind) && d > 0) { discard; } return vec4f(bit_seen(i, b, dx, dy, rim) / h, 1);
 }
 
 struct ShadeOut { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) @interpolate(flat) id: u32 }
@@ -369,13 +403,19 @@ fn way_up(b: Bit) -> vec3f { let e = unpack2x16snorm(b.ground); return vec3f(e, 
   let soft = lum(soft_eval(b.light, b.g, up)); let direct = lum(F.sunColor) * F.sun * b.sun * max(dot(F.sunDir, up), 0) / PI; var seen = 1.0; if (direct > .02 * soft) { seen = f32(meet(o, into(b, y, F.sunDir), w, b.half.z, jags(b)).side > 1); } return vec4f(0, 0, 0, (soft * (1 - .9 * closed) + direct * seen) / (soft + direct));
 }
 
+/** How much of a bit is to be seen through the clouds in front of it. p = place in the picture (clip space), z = its distance. */
+fn through(p: vec2f, z: f32) -> f32 {
+  let uv = p * vec2f(.5, -.5) + .5; let m = textureSampleLevel(mistLight, linearClamp, uv, 0); if (m.a < .001) { return 1; } let w = textureSampleLevel(mistWhere, linearClamp, uv, 0).xy / m.a; return exp(-m.a / (1 + exp(-1.7 * (log2(z) - Y.far - w.x) / sqrt(max(w.y - w.x * w.x, 4e-4)))));
+}
 // ---------------------------------------------------------------- what flies: drawn out along its way during the exposure, and that much thinner
 @vertex fn flying_vs(@builtin(vertex_index) i: u32, @builtin(instance_index) at: u32) -> BitOut {
   var o: BitOut; let id = order[at]; let b = bits[id]; let c = corner(b, i); let now = V.viewProjStill * vec4f(b.at, 1); let was = Y.prevVP * vec4f(b.at - b.vel * Y.back + Y.camStep, 1); o.pos = vec4f(0, 0, -1, 1); if (now.w < .12 || was.w < .06) { return o; }
   let px = V.tanX * 2 * Y.size.z * now.w; let f = at_least(b, px * .5); let to = vec2f(.5, -.5) * Y.size.xy; let p = now.xy / now.w; let way = (p - was.xy / was.w) * to * Y.gain; let l = length(way); let e = select(vec2f(1, 0), way / max(l, 1e-4), l > .01);
   // a rim of half a pixel for the soft edge, then the stretch along the way
   let s = stretch(c.o, f.k); let ext = f.size / px; var q = vec2f(dot(s, V.right), -dot(s, V.up)) / px * (1 + .6 / ext); let reach = abs(e.x) * ext.x + abs(e.y) * ext.y; q += e * (dot(q, e) * l / (2 * reach)); q += p * to - way * .5;
-  o.pos = vec4f(q / to, .5, 1); o.rel = b.at + c.o; o.n = c.n; o.at = c.at; o.id = id; o.dist = now.w; o.cover = f.cover * b.alpha * reach / (reach + l * .5); let g = fog_between(V.cam, V.cam + b.at); o.fog = vec4f(g.sky + g.sun, g.amount); return o;
+  o.pos = vec4f(q / to, .5, 1); o.rel = b.at + c.o; o.n = c.n; o.at = c.at; o.id = id; o.dist = now.w; o.cover = f.cover * b.alpha * reach / (reach + l * .5) * through(p, now.w);
+  // most crumbs are so small and fast that their streak covers next to nothing, but every pixel of it would be lit
+  if (o.cover < .012) { o.pos = vec4f(0, 0, -1, 1); return o; } let g = fog_between(V.cam, V.cam + b.at); o.fog = vec4f(g.sky + g.sun, g.amount); return o;
 }
 /** Distance along the view of what stands in the picture here: the world, or the bonnet in front of it. */
 fn stands_at(pix: vec2f) -> f32 {
@@ -384,15 +424,16 @@ fn stands_at(pix: vec2f) -> f32 {
 @fragment fn flying_fs(i: BitOut) -> @location(0) vec4f {
   let b = bits[i.id]; let dx = dpdx(i.rel); let dy = dpdy(i.rel); let d = outline(i.at.xy, b); let w = max(fwidth(d), 1e-6); let m = max(fwidth(i.at.z), 1e-4); let stands = stands_at(i.pos.xy);
   let lump = is_lump(b.kind); if (lump || is_piece(b.kind)) {
-    // four rays per pixel; neighbours that meet the same side share its light
+    // four rays per pixel, fewer where the blur of its movement hides the edges anyway; neighbours that meet the same side share its light
+    let rays = select(select(4, 2, i.cover < .6), 1, i.cover < .3);
     if (!lump) { cut_out(b); } let y = cross(b.z, b.x); let w = bend(b); var c = vec3f(0); var n = 0.0; var last = 2.0; var light = vec3f(0);
-    for (var k = 0; k < 4; k++) {
-      let e = vec2f(.375 - .25 * f32(k), select(-.125, .125, k == 0 || k == 3) * select(1.0, 3.0, k == 1 || k == 2)); let rel = i.rel + dx * e.x + dy * e.y; let o = into(b, y, rel - b.at); let ray = into(b, y, normalize(rel)); var q: Met; if (lump) { q = meet_lump(o, ray, b); } else { q = meet(o, ray, w, b.half.z, jags(b)); }
+    for (var k = 0; k < rays; k++) {
+      let e = vec2f(.375 - .25 * f32(k), select(-.125, .125, k == 0 || k == 3) * select(1.0, 3.0, k == 1 || k == 2)) * f32(rays > 1); let rel = i.rel + dx * e.x + dy * e.y; let o = into(b, y, rel - b.at); let ray = into(b, y, normalize(rel)); var q: Met; if (lump) { q = meet_lump(o, ray, b); } else { q = meet(o, ray, w, b.half.z, jags(b)); }
       if (q.side > 1 || stands < dot(V.forward, rel) - .02) { continue; } let which = q.side + dot(q.n, vec3f(4, 8, 16)) * f32(lump); if (which != last) { last = which; if (lump) { light = lump_light(b, y, q, rel); } else { light = piece_light(b, y, q, o.xy + ray.xy * q.t, rel); } } c += light; n += 1;
     }
-    let a = n * .25 * i.cover; if (a < .004) { discard; } return vec4f(mix(c / n, i.fog.rgb, i.fog.a) * a, a);
+    let a = n / f32(rays) * i.cover; if (a < .004) { discard; } return vec4f(mix(c / n, i.fog.rgb, i.fog.a) * a, a);
   }
-  var a = select(sat(i.at.z / m), sat(.5 - d / w), is_plate(b.kind)) * i.cover; if (stands < i.dist * .996 - .03) { a = 0; } if (a < .004) { discard; } return vec4f(mix(bit_seen(i, b, dx, dy), i.fog.rgb, i.fog.a) * a, a);
+  var a = select(sat(i.at.z / m), sat(.5 - d / w), is_plate(b.kind)) * i.cover; if (stands < i.dist * .996 - .03) { a = 0; } if (a < .004) { discard; } let rim = rim_at(d, w); let h = hides(b.kind, rim); return vec4f(mix(bit_seen(i, b, dx, dy, rim), i.fog.rgb * h, i.fog.a) * a, a * h);
 }
 
 // ---------------------------------------------------------------- sparks
@@ -406,7 +447,7 @@ fn streak(a: vec3f, b: vec3f, i: u32, s: Bit, px: f32, least: f32, clear: f32) -
 fn glow(i: SparkOut) -> vec3f { let d = vec2f(max(abs(i.at.x) - i.size.x, 0), i.at.y) / i.size.y; let u = sat(.5 + .5 * i.at.x / max(i.size.x, .3)); return mix(i.head, i.tail, sat(u * 2.2)) * (exp(-.5 * dot(d, d)) * (1 - u) * (1 - .55 * u)); }
 @vertex fn spark_vs(@builtin(vertex_index) i: u32, @builtin(instance_index) at: u32) -> SparkOut {
   let b = bits[order[at]]; let head = V.viewProjStill * vec4f(b.at, 1); let tail = V.viewProjStill * vec4f(b.at + b.vel, 1); let old = Y.prevVP * vec4f(b.at + Y.camStep, 1); let to = vec2f(.5, -.5) * Y.size.xy; var o: SparkOut; o.pos = vec4f(0, 0, -1, 1); if (min(head.w, min(tail.w, old.w)) < .1) { return o; }
-  let h = head.xy / head.w; let q = tail.xy / tail.w + (old.xy / old.w - h) * Y.gain; o = streak(vec3f(h * to, head.w), vec3f(q * to, tail.w), i, b, Y.size.x / (2 * V.tanX * head.w), Y.size.y / 2400, 1 - fog_between(V.cam, V.cam + b.at).amount); o.pos = vec4f(o.pos.xy / to, .5, 1); return o;
+  let h = head.xy / head.w; let q = tail.xy / tail.w + (old.xy / old.w - h) * Y.gain; o = streak(vec3f(h * to, head.w), vec3f(q * to, tail.w), i, b, Y.size.x / (2 * V.tanX * head.w), Y.size.y / 2400, (1 - fog_between(V.cam, V.cam + b.at).amount) * through(h, head.w)); o.pos = vec4f(o.pos.xy / to, .5, 1); return o;
 }
 @fragment fn spark_fs(i: SparkOut) -> @location(0) vec4f { let c = glow(i) * smoothstep(-.06, .0, stands_at(i.pos.xy) - i.dist); if (c.r < .01) { discard; } return vec4f(c, 0); }
 /** The same in the mirror of the wet road, with a place in its depth, or the road would look for them at the distance of the wood behind them. */

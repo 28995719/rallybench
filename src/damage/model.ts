@@ -10,8 +10,8 @@ const REST = .035;
 const PAUSE = .15, LONG = .3, PIECE = .38;
 /** Room for dents; the last ones are kept for hard blows. */
 const MOST_DENTS = 160, SPARE = 50, MOST_BURSTS = 4000;
-/** The windscreen never forgets a blow: what each one does to it (`torn`) adds up. So much of that each of its cracks needs; from CRAZED on the whole pane is one net of cracks and falls out some seconds later, from OUT on it goes at once. */
-const CRACKS = [.36, .9, 1.7, 2.7], CRAZED = 3.5, OUT = 14, torn = (load: number) => (load / INFO.windscreen.loose) ** 2.5;
+/** The windscreen never forgets a blow: what each one does to it (`torn`) adds up. So much of that each of its cracks needs; from CRAZED on they go from edge to edge, from OUT on it falls out at once. A pane that is cracked all over never falls by itself: it takes one more blow (AGAIN = speed that gets to it, m/s) or a hard landing (JOLT = speed upwards that the car gets in some hundredths of a second, m/s; the jump of the stage is 1.1 to 2.4, a hole in the road .7). */
+const CRACKS = [.36, .9, 1.7, 2.7], CRAZED = 3.5, OUT = 14, AGAIN = .9, JOLT = 1.1, JOLT_FADES = Math.exp(-1 / 480 / .06), torn = (load: number) => (load / INFO.windscreen.loose) ** 2.5;
 /** Light things that break away hardly slow the car down, but a lamp or a mirror that hits them feels this share of the speed. */
 const SMASH: Record<string, number> = { fence: .12, sign: .1, board: .08, post: .03, pole: .02 };
 const clamp = (x: number, a: number, b: number) => x < a ? a : x > b ? b : x, sst = (a: number, b: number, x: number) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }, gap = (x: number, a: number, b: number) => x < a ? a - x : x > b ? x - b : 0;
@@ -45,14 +45,14 @@ export class Damage implements DamageState {
   onEvent: ((e: CarEvent) => void) | null = null;
   private solids: ArrayLike<{ type: string; kind: string }>; private ground: (s: number, d: number) => number;
   private open = new Map<number, Open>(); private blow: Blow | null = null; private jerk: Jerk | null = null; private leans: Lean[] = []; /** what every part has to bear in this blow, and the squares of that in all blows that are over; wheels behind them */ private load = new Float64Array(COUNT + 4); private borne = new Float64Array(COUNT + 4);
-  private held = new Float64Array(COUNT); /** when a part will leave the car, the first of these times, and the blow that does it (null = it falls off by itself) */ private due = new Float64Array(COUNT); private next = Infinity; private by: (Blow | null)[] = []; private wx = 0; private wy = 0; private wz = 0; private dragAt = 0; private tick = 0; private tmp = [0, 0, 0]; private hurt = false;
+  private held = new Float64Array(COUNT); /** when a part will leave the car, the first of these times, and the blow that does it (null = it falls off by itself) */ private due = new Float64Array(COUNT); private next = Infinity; private by: (Blow | null)[] = []; private wx = 0; private wy = 0; private wz = 0; private dragAt = 0; private tick = 0; /** the blow that cracked the windscreen all over; speed upwards that the car has got just now */ private crazedBy: Blow | null = null; private jolt = 0; private up = NaN; private tmp = [0, 0, 0]; private hurt = false;
 
   /** solids and height of the ground: those of the track */
   constructor(track: { solids: ArrayLike<{ type: string; kind: string }>; height(s: number, d: number): number }) { this.solids = track.solids; this.ground = (s, d) => track.height(s, d); this.clear(); }
   /** The car is new again. */
   clear() {
     this.dents.length = this.stars.length = this.bursts.length = this.fate.length = this.jerks.length = this.leans.length = 0; for (let i = 0; i < COUNT; i++) this.fate.push(never(hash(i, 3))); this.steam = Infinity; this.leak = 0; for (const b of this.bent) { b.t = Infinity; b.camber = b.toe = b.back = 0; }
-    this.open.clear(); this.blow = this.jerk = null; this.load.fill(0); this.borne.fill(0); this.held.fill(0); this.due.fill(this.next = Infinity); this.by.length = 0; this.dragAt = 0; this.hurt = false; this.version++;
+    this.open.clear(); this.blow = this.jerk = null; this.load.fill(0); this.borne.fill(0); this.held.fill(0); this.due.fill(this.next = Infinity); this.by.length = 0; this.dragAt = this.jolt = 0; this.up = NaN; this.crazedBy = null; this.hurt = false; this.version++;
   }
   /** Is anything broken at all? */
   get any() { return this.hurt; }
@@ -100,7 +100,7 @@ export class Damage implements DamageState {
     let x = 0, y = 0; for (let i = this.leans.length - 1; i >= 0; i--) { const L = this.leans[i]; if (t <= L.t0 || t >= L.end) continue; const free = t - Math.max(L.t1 + PAUSE, L.t0 + L.up); if (free > BACK) { if (t - L.t1 > 9) break; continue; } const g = 1 - Math.min(1, (t - L.t0) / L.up), m = L.depth * (1 - g * g) * (1 - sst(0, BACK, free)), c = Math.max(0, -x * L.nx - y * L.ny); if (m > c) { x -= L.nx * (m - c); y -= L.ny * (m - c); } } return [x, y];
   }
   /** The car is put somewhere else: there it leans on nothing. */
-  lift(t: number) { for (const L of this.leans) L.end = Math.min(L.end, t); }
+  lift(t: number) { this.up = NaN; this.jolt = 0; for (const L of this.leans) L.end = Math.min(L.end, t); }
   /** A nose or tail that is folded around a trunk draws its corners in: two dents without a touch. */
   private draw(p: Press, D: Dent) {
     for (const k of [0, 1]) { const e = k ? 1 : -1, end = D.ny < 0 ? 1 : -1; if (!p.drawn[k]) { if (this.dents.length >= MOST_DENTS) return; this.dents.push(p.drawn[k] = { ...D, x: e * .806, y: end > 0 ? 1.832 : -1.662, nx: -e * .8, ny: -end * .6, nz: 0, r: .4, ux: 0, uy: 0, uz: 1, top: 9, sx: 0, sy: 0, sz: 0, scratch: 0 }); } const q = p.drawn[k]; q.t1 = D.t1; q.depth = Math.max(q.depth === D.depth ? 0 : q.depth, .7 * (D.depth - .24) * (1 - .4 * Math.abs(D.x - q.x))); }
@@ -131,11 +131,11 @@ export class Damage implements DamageState {
   // ---------------------------------------------------------------- parts come off
   private loosen(i: number, t: number, c: Mover, q: Touch, force: number) {
     const f = this.fate[i]; f.loose = t; f.force = clamp(force, 0, 1); this.where(f, q, i); this.hurt = true; this.version++;
-    if (i >= FIRST_PANE) { this.leave(i, t + 1.2 + 3.5 * f.seed, null); this.burst(i, t, c, 'glass', .4); this.ear('shatter', t, .35, i); } else { this.burst(i, t, c, 'part', .3); this.ear('torn', t, .35, i); }
+    if (i >= FIRST_PANE) this.leave(i, t + .012 + .05 * f.seed, null); else { this.burst(i, t, c, 'part', .3); this.ear('torn', t, .35, i); }
   }
   /** The blow tears it off, not everything in the same instant: lamps burst first, then goes what sits at the outside, the bonnet once the nose is pushed in. */
   private lose(i: number, t: number, q: Touch, force: number) {
-    const f = this.fate[i], glass = i >= FIRST_LAMP; if (f.loose === Infinity) { f.loose = t; this.where(f, q, i); } f.force = Math.max(f.force, clamp(force, .3, 1)); this.leave(i, t + (i === ID.bonnet ? .06 : glass ? .003 : .015) + (i >= FIRST_PANE ? .06 : glass ? .015 : .045) * hash(i, 71), this.blow); this.hurt = true; this.version++;
+    const f = this.fate[i], glass = i >= FIRST_LAMP; if (f.loose === Infinity) { f.loose = t; this.where(f, q, i); } f.force = Math.max(f.force, clamp(force, .3, 1)); this.leave(i, t + (i === ID.bonnet ? .06 : glass ? .003 : .015) + (i >= FIRST_PANE ? .04 : glass ? .015 : .045) * hash(i, 71), this.blow); this.hurt = true; this.version++;
   }
   private leave(i: number, t: number, by: Blow | null) { this.due[i] = Math.min(this.due[i], t); this.by[i] = by; this.next = Math.min(this.next, t); }
   private drop(i: number, t: number, c: Mover) {
@@ -146,10 +146,10 @@ export class Damage implements DamageState {
   private where(f: Fate, q: Touch, i: number) { f.x = q.x; f.y = q.y; f.z = q.z; f.side = i === ID.skirtL || i === ID.skirtR ? Math.sign(q.y || 1) : Math.abs(q.x) > .12 ? Math.sign(q.x) : f.seed < .5 ? -1 : 1; }
   /** How far the upper edge of the frame round the windscreen is bent, metres. */
   private frame(t: number) { let far = 0; for (const x of [-.5, -.25, 0, .25, .5]) { const d = displace(this.dents, t + 9, [x, .21, 1.43], this.tmp); far = Math.max(far, Math.hypot(d[0], d[1], d[2])); } return far; }
-  /** The windscreen: first single cracks, then the whole pane crazed, then it is out. The moment of the blow decides where and how: every crash looks different, the same drive always the same. It cannot follow a frame that folds: `frame` = metres. */
+  /** The windscreen: first single cracks, then the whole pane cracked, then it is out, all in the moment of a blow. The moment of the blow decides where and how: every crash looks different, the same drive always the same. It cannot follow a frame that folds: `frame` = metres. */
   private star(q: Touch, t: number, c: Mover, frame = 0) {
-    const w = ID.windscreen, f = this.fate[w], k = this.borne[w] + torn(this.load[w]), n0 = this.stars.length, when = Math.round(t * 480); let n = n0; for (; n < CRACKS.length && (k >= CRACKS[n] || frame > .012 && n < 2); n++) { const [x, h] = this.spot(q, t, n); this.stars.push({ t: t + .02 * (n - n0), x, y: .79 - .58 * h, z: .87 + .56 * h, force: Math.min(1, .35 + this.load[w] / 14) * (n ? .75 : 1), seed: hash(when + n, 29) }); }
-    const crazed = (k >= CRAZED || frame > .012) && f.loose === Infinity; if (crazed) { const s = this.stars[n - 1]; f.loose = s.t + .03; f.x = s.x; f.y = s.y; f.z = s.z; f.force = 1; this.leave(w, f.loose + 1 + 3 * hash(when, 83), null); } if (k >= OUT || frame > .03) this.leave(w, Math.max(t, f.loose) + .05 + .08 * hash(when, 71), this.blow);
+    const w = ID.windscreen, f = this.fate[w], k = this.borne[w] + torn(this.load[w]), n0 = this.stars.length, when = Math.round(t * 480); let n = n0; for (; n < CRACKS.length && (k >= CRACKS[n] || frame > .012 && n < 2); n++) { const [x, h] = this.spot(q, t, n); this.stars.push({ t, x, y: .79 - .58 * h, z: .87 + .56 * h, force: Math.min(1, .35 + this.load[w] / 14) * (n ? .75 : 1), seed: hash(when + n, 29) }); }
+    const crazed = (k >= CRAZED || frame > .012) && f.loose === Infinity; if (crazed) { const s = this.stars[n - 1]; f.loose = t; f.x = s.x; f.y = s.y; f.z = s.z; f.force = 1; this.crazedBy = this.blow; } if (k >= OUT || frame > .03 || f.loose < Infinity && this.blow !== this.crazedBy && this.load[w] > AGAIN) this.leave(w, t + .02 + .04 * hash(when, 71), this.blow);
     if (n > n0 || crazed) { this.burst(w, t, c, 'glass', crazed ? .45 : .3); this.ear('shatter', t, crazed ? .6 : .45, w); this.hurt = true; this.version++; }
   }
   /** A place for the next star, side and height on the glass (0 … 1): the first one in the middle of the height on the side of the blow, the others as far from those that are there as chance allows. Never where the driver looks for the road, unless it is high up: a blow on the roof. */
@@ -161,6 +161,7 @@ export class Damage implements DamageState {
 
   // ---------------------------------------------------------------- once per step of the physics, after it
   step(t: number, c: Mover) {
+    const w = ID.windscreen, up = c.vel[2] - this.up; this.up = c.vel[2]; this.jolt = this.jolt * JOLT_FADES + (up > 0 ? up : 0); if (this.jolt > JOLT && this.fate[w].loose < t - .5 && this.fate[w].gone === Infinity && !this.by[w]) this.leave(w, t + .02, null);
     this.wx = c.vel[0]; this.wy = c.vel[1]; this.wz = c.vel[2]; if (t >= this.next) { this.next = Infinity; for (let i = 1; i < COUNT; i++) if (this.fate[i].gone === Infinity) { if (t >= this.due[i]) this.drop(i, t, c); else this.next = Math.min(this.next, this.due[i]); } } if (!this.hurt || ++this.tick & 7) return; const dt = 8 / 480, v = c.vel[0] * c.R[3] + c.vel[1] * c.R[4] + c.vel[2] * c.R[5], a = Math.abs(v); let drags = -1;
     for (let i = 1; i < COUNT; i++) {
       const f = this.fate[i]; if (f.loose === Infinity || f.gone < Infinity) continue;

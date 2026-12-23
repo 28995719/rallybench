@@ -36,7 +36,7 @@ export const ID = Object.fromEntries(PARTS.map((n, i) => [n, i])) as Record<Part
 export const FIRST_LAMP = ID.headL, FIRST_PANE = ID.doorL, COUNT = PARTS.length;
 
 /** What became of one part. Times are seconds on the tape, Infinity = not (yet).
- * Parts: `loose` = it hangs and flutters, `gone` = it is off the car. Lamps: `gone` = broken and dark. Panes: `loose` = cracked or crazed, `gone` = fallen out in small pieces. Windscreen: single cracks are in `stars`, `loose` = crazed from edge to edge, `gone` = out. */
+ * Parts: `loose` = it hangs and flutters, `gone` = it is off the car. Lamps: `gone` = broken and dark. Panes: `loose` = burst, `gone` = fallen out, some hundredths of a second later. Windscreen: single cracks are in `stars`, `loose` = cracked from edge to edge, `gone` = out, with the same blow, the next one or a hard landing. */
 export interface Fate {
   loose: number; gone: number;
   /** which end has come off: −1 … 1, left / right for things across the car, rear / front for the skirts */

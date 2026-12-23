@@ -4,7 +4,7 @@ import type { Loader } from '../core/loader';
 import type { Vec3 } from '../core/math';
 import { grown, press } from '../damage/field';
 import { ID, type DamageNow, type Star } from '../damage/types';
-import { PIECE, TILES, Web } from '../rain/cracks';
+import { PIECE, STARS, TILES, Web, WHOLE } from '../rain/cracks';
 import { GLASS_WGSL } from '../rain/glass';
 import { carOfPlane, normalOfPlane, planeOfCar } from '../rain/surface';
 import { Rain, type GlassView, type RainInput } from '../rain/rain';
@@ -18,10 +18,10 @@ import cracksCode from './wgsl/cracks.wgsl?raw';
 import code from './wgsl/windscreen.wgsl?raw';
 
 const list = (v: number[]) => v.map(x => x.toFixed(7)).join(', ');
-/** Stars in the glass at most, pieces of cracks at most. */
-const STARS = 4, PIECES = 12000;
-/** Crumbs that the pane leaves on the dashboard and in front of the glass. */
-const CRUMBS = 1080;
+/** Pieces of cracks at most; numbers of the glass before the bends of the frame begin: one place for every star and one for the whole pane, then eight more. */
+const PIECES = 18000, HEAD = (STARS + 1) * 4 + 8;
+/** Crumbs that the pane leaves on the dashboard and in front of the glass; the first ones also when it is only cracked (EARLY in windscreen.wgsl). */
+const CRUMBS = 1080, EARLY = 200;
 /** Places of the unrolled pane, mm, where it is worked out how far the frame has given way: columns, rows, first one, steps between them. */
 const BEND = [13, 7, -720, -6, 120, 137] as const, REST = Array.from({ length: BEND[0] * BEND[1] }, (_, k) => carOfPlane(BEND[2] + k % BEND[0] * BEND[4], BEND[3] + (k / BEND[0] | 0) * BEND[5]));
 /** The panes that can fall out, in the order of pane_of() in cracks.wgsl. */
@@ -31,7 +31,7 @@ type Side = 'pane' | 'shell'; type Pipes = Record<Side | `${Side}_broken` | `${S
 export class Windscreen {
   rain!: Rain; wiper!: WiperView; private pipes!: Pipes; private view: GlassView & { sunColor: Vec3 } = { pos: [0, 0, 0], right: [1, 0, 0], up: [0, 0, 1], forward: [0, 1, 0], tanX: 1, tanY: 1, width: 1, height: 1, envX: [1, 0, 0], envY: [0, 1, 0], envZ: [0, 0, 1], sunDir: [0, 1, 0], sunColor: [0, 0, 0] };
   private step: RainInput = { dt: 0, rain: 0, speed: 0, ax: 0, ay: 0, az: 0, splash: 0, splashSide: 0 };
-  private web = new Web(); private known: Star[] = []; private pieces!: GPUBuffer; private tiles!: GPUTexture; private stars!: GPUBuffer; private group!: GPUBindGroup; private starData = new Float32Array(STARS * 4 + 8 + REST.length * 4); private bends = this.starData.subarray(STARS * 4 + 8); private bentBy = 0; private bent = false; /** how far the upper edge of the frame has folded, m */ private fold = 0; private count = 0; /** seconds since the windscreen fell out, < 0 = it is there */ private out = -1;
+  private web = new Web(); private known: Star[] = []; /** the star with which the whole pane went, −1 = none; the older star from which it went later */ private whole = -1; private later = -1; private pieces!: GPUBuffer; private tiles!: GPUTexture; private stars!: GPUBuffer; private group!: GPUBindGroup; private starData = new Float32Array(HEAD + REST.length * 4); private bends = this.starData.subarray(HEAD); private bentBy = 0; private bent = false; /** how far the upper edge of the frame has folded, m */ private fold = 0; private count = 0; /** seconds since the windscreen fell out, < 0 = it is there */ private out = -1; /** … since its cracks go from edge to edge */ 
   private paneData = new Float32Array(PANES.length * 8); private panes!: GPUBuffer;
   /** Every other one of the first pictures behind the loading screen is drawn as if the glass were broken, without a crack in it: so the shaders for it are tried out and ready. */
   private trial = 4; private practice = false; private broken = false;
@@ -46,7 +46,7 @@ export class Windscreen {
     const [a, b, c, e, f, g, h, k] = await Promise.all([pipe('pane_vertex', 'pane_fragment', 'pane', false), pipe('shell_vertex', 'shell_fragment', 'shell', false), pipe('pane_broken_vertex', 'pane_broken', 'pane', true), pipe('shell_broken_vertex', 'shell_broken', 'shell', true), pipe('crack_vertex', 'crack_fragment', 'pane', true, true), pipe('crack_shell_vertex', 'crack_shell_fragment', 'shell', true, true), crumbs('pane'), crumbs('shell')]); this.pipes = { pane: a, shell: b, pane_broken: c, shell_broken: e, pane_crack: f, shell_crack: g, pane_crumb: h, shell_crumb: k };
     this.pieces = d.createBuffer({ label: 'cracks', size: PIECES * PIECE * 4, usage: U.VERTEX | U.COPY_DST }); this.panes = d.createBuffer({ label: 'panes', size: this.paneData.byteLength, usage: U.UNIFORM | U.COPY_DST }); this.stars = d.createBuffer({ label: 'stars', size: this.starData.byteLength, usage: U.UNIFORM | U.COPY_DST }); this.tiles = d.createTexture({ label: 'tiles between the cracks', size: [TILES, TILES, STARS], format: 'rgba8snorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
     this.group = d.createBindGroup({ label: 'cracks', layout: cracks, entries: [{ binding: 0, resource: { buffer: this.stars } }, { binding: 1, resource: this.tiles.createView({ dimension: '2d-array' }) }] });
-    const dry = new Web(); for (const seed of [.2, .7]) { dry.add({ x: 0, y: 0, z: 1.1, force: 1, seed }); dry.tiles(dry.stars.length - 1); }       // practice behind the loading screen: so the first crack of a run does not hold up the picture
+    const dry = new Web(); for (const seed of [.2, .7]) { dry.add({ x: 0, y: 0, z: 1.1, force: 1, seed }, seed < .5); dry.tiles(dry.stars.length - 1); }       // practice behind the loading screen: so the first crack of a run does not hold up the picture
     R.before.push((enc, i) => this.update(enc, i)); R.car.wet = this;
   }
 
@@ -69,11 +69,14 @@ export class Windscreen {
       const h = Math.min(Math.max((z - .95) / .30, 0), 1), give = .012 + (seat ? 0 : .288 * h * h * (3 - 2 * h)), l = Math.hypot(a, b, c), less = (1 + (l / give) ** 4) ** -.25; if (z > 1.4) this.fold = Math.max(this.fold, Math.min(l, .3)); this.bent ||= l * less > .004; this.bends.set([a * less, b * less, c * less], k * 4);
     });
   }
-  /** A star makes its web once, when it is new; after that only the time counts: how far its cracks have run by now. */
+  /** A star makes its web once, when it is new; after that only the time counts. A pane cracks in a thousandth of a second: from one picture to the next it is all there. */
   private crack(now: DamageNow | null | undefined, trial: boolean) {
-    const list = now?.state.stars ?? [], q = this.R.gpu.queue, K = this.known; if (K.length > list.length || K.some((s, k) => s !== list[k])) { this.web = new Web(); K.length = this.count = 0; }
-    while (K.length < Math.min(list.length, STARS)) { const k = K.length, from = this.count, W = this.web; W.add(list[k]); K.push(list[k]); this.count = Math.min(W.pieces.length / PIECE, PIECES); q.writeBuffer(this.pieces, from * PIECE * 4, new Float32Array(W.pieces.slice(from * PIECE, this.count * PIECE))); q.writeTexture({ texture: this.tiles, origin: [0, 0, k] }, W.tiles(k), { bytesPerRow: TILES * 4 }, [TILES, TILES]); }
-    const f = this.starData; this.broken = this.bent; f.fill(0, 0, STARS * 4 + 8); K.forEach((s, k) => { const S = this.web.stars[k], age = now!.t - s.t; if (age < 0) return; this.broken = true; const g = Math.min(1, age / (.06 + .06 * s.force)); f.set([S.x, S.y, g < 1 ? S.way * g ** 1.5 : 1e6, S.core], k * 4); }); const F = now?.state.fate[ID.windscreen], since = (t = Infinity) => now && t <= now.t ? now.t - t : -1, crazed = since(F?.loose); this.out = since(F?.gone); f.set([K.length, crazed, this.out, ((F?.seed ?? 0) + Math.abs(F?.x ?? 0) * 7.7) % 1, ...(crazed < 0 ? [0, 0] : planeOfCar(F!.x, F!.z)), crazed < 0 ? 0 : .035 * (1 - Math.exp(-crazed / .12)), this.fold], STARS * 4); this.broken ||= trial; this.practice = trial; if (this.broken) q.writeBuffer(this.stars, 0, f);
+    const list = now?.state.stars ?? [], q = this.R.gpu.queue, K = this.known, F = now?.state.fate[ID.windscreen], loose = F?.loose ?? Infinity, by = loose < Infinity ? list.findIndex(s => s.x === F!.x && s.z === F!.z) : -1, whole = by >= 0 && by < STARS && loose - list[by].t < .2 ? by : -1, later = whole < 0 ? Math.min(by, STARS - 1) : -1;
+    if (K.length > list.length || this.whole !== whole && whole < K.length || this.later >= 0 && this.later !== later || K.some((s, k) => s !== list[k])) { this.web = new Web(); K.length = this.count = 0; this.later = -1; } this.whole = whole;
+    const W = this.web, send = () => { const from = this.count; this.count = Math.min(W.pieces.length / PIECE, PIECES); if (this.count > from) q.writeBuffer(this.pieces, from * PIECE * 4, new Float32Array(W.pieces.slice(from * PIECE, this.count * PIECE))); };
+    while (K.length < Math.min(list.length, STARS)) { const k = K.length; W.add(list[k], k === whole); K.push(list[k]); send(); q.writeTexture({ texture: this.tiles, origin: [0, 0, k] }, W.tiles(k), { bytesPerRow: TILES * 4 }, [TILES, TILES]); } if (later >= 0 && this.later < 0) { W.craze(later); this.later = later; send(); }
+    const f = this.starData, since = (t = Infinity) => now && t <= now.t ? now.t - t : -1, crazed = since(loose), D = (STARS + 1) * 4; this.broken = this.bent; f.fill(0, 0, HEAD); for (let k = 2; k < D; k += 4) f[k] = -1; K.forEach((s, k) => { if (now!.t < s.t) return; this.broken = true; const S = W.stars[k]; f.set([S.x, S.y, now!.t - s.t, S.core], k * 4); }); if (later >= 0 && crazed >= 0) { const S = W.stars[later]; f.set([S.x, S.y, crazed, S.core], WHOLE * 4); }
+    this.out = since(F?.gone); f.set([K.length, crazed, this.out, ((F?.seed ?? 0) + Math.abs(F?.x ?? 0) * 7.7) % 1, ...(crazed < 0 ? [0, 0] : planeOfCar(F!.x, F!.z)), crazed < 0 ? 0 : .030 * (1 - Math.exp(-crazed / .02)), this.fold], D); this.broken ||= trial; this.practice = trial; if (this.broken) q.writeBuffer(this.stars, 0, f);
   }
   /** Side windows and rear window seen from inside: when and where each of them has been hit (PaneNow in cracks.wgsl). From outside hurt.ts draws them. */
   private burst(now: DamageNow | null | undefined, trial: boolean) {
@@ -99,6 +102,6 @@ export class Windscreen {
   private pane(p: GPURenderPassEncoder | GPURenderBundleEncoder, side: Side, offsets: number[], car: GPUBindGroup, picture: GPUTextureView, cube: GPUTextureView) {
     p.setPipeline(this.pipes[this.broken ? `${side}_broken` as const : side]); p.setBindGroup(0, this.R.group, offsets); p.setBindGroup(1, car); p.setBindGroup(2, this.rain.bind(picture, cube)); if (this.broken) p.setBindGroup(3, this.group); p.setVertexBuffer(0, this.wiper.vb); p.setIndexBuffer(this.wiper.ib, 'uint32'); p.drawIndexed(this.wiper.pane.count, 1, this.wiper.pane.first);
     if (this.broken && this.out < .3) { p.setPipeline(this.pipes[`${side}_crack` as const]); p.setVertexBuffer(0, this.pieces); p.draw(4, Math.max(1, this.count)); }
-    if (this.out >= 0 || this.practice) { p.setPipeline(this.pipes[`${side}_crumb` as const]); p.draw(36, CRUMBS); }
+    if (this.broken) { p.setPipeline(this.pipes[`${side}_crumb` as const]); p.draw(36, this.out >= 0 || this.practice ? CRUMBS : EARLY); }
   }
 }

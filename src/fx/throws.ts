@@ -5,18 +5,18 @@ import { FIRST_LAMP, FIRST_PANE, ID, type Burst, type DamageState } from '../dam
 import { centrePoint, surfacePoint, type Solid, type Track } from '../world/track.ts';
 
 /** Numbers as in bits.wgsl. */
-export const KIND = { spark: 0, crumb: 1, shard: 2, paint: 3, plastic: 4, splinter: 5, bark: 6, clod: 7, chip: 8, leaf: 9 };
+export const KIND = { spark: 0, crumb: 1, shard: 2, paint: 3, plastic: 4, splinter: 5, bark: 6, clod: 7, chip: 8, leaf: 9, drop: 10 };
 /** Numbers per throw; places of a survey of the ground along the way of the car and across it; numbers of one survey. */
 export const THROW = 32, LAND_U = 40, LAND_V = 22, SURVEY = (2 + LAND_U * LAND_V) * 4;
 /** Room for the bursts of a whole stage; what comes after that throws nothing. */
 export const MOST_THROWS = 6000;
 const MOST_SITES = 600, SITE = 8, BEHIND = 3.2;
 type Three = readonly [number, number, number];
-/** Shares of white, blue (of what is painted, the rest is red) and black in flakes of paint: front, below the bumper, sides, rear, red parts. About half of the shards are black all through: inner sides, grille, brackets. */
-const FRONT: Three = [.76, .13, .04], LIP: Three = [.15, .72, .12], SIDE: Three = [.56, .28, .04], REAR: Three = [.07, .82, .08], RED: Three = [.02, .02, .10], ASH: Three = [0, 0, 1], shell = (p: Three): Three => [p[0], p[1], .45];
+/** Shares of white, blue (of what is painted, the rest is red) and black in flakes of paint: front, below the bumper, sides, rear, red parts. More than half of the shards are black all through: inner sides, grille, brackets. */
+const FRONT: Three = [.76, .13, .04], LIP: Three = [.15, .72, .12], SIDE: Three = [.56, .28, .04], REAR: Three = [.07, .82, .08], RED: Three = [.02, .02, .10], ASH: Three = [0, 0, 1], shell = (p: Three): Three => [p[0], p[1], .55];
 const SHELL = new Map([FRONT, LIP, SIDE, REAR, RED, ASH].map(p => [p, p === ASH ? ASH : shell(p)]));
 /** Colours of lamp glass. */
-const CLEAR: Three = [.90, .95, .96], ORANGE: Three = [.95, .30, .03], RUBY: Three = [.72, .03, .02];
+const CLEAR: Three = [.57, .62, .585], ORANGE: Three = [.95, .30, .03], RUBY: Three = [.72, .03, .02];
 const clamp = (x: number, a: number, b: number) => x < a ? a : x > b ? b : x;
 
 export class Throws {
@@ -24,7 +24,7 @@ export class Throws {
   readonly f = new Float32Array(MOST_THROWS * THROW); private u = new Uint32Array(this.f.buffer); readonly time = new Float64Array(MOST_THROWS); readonly bits = new Uint16Array(MOST_THROWS); readonly site = new Int16Array(MOST_THROWS); readonly kind = new Uint8Array(MOST_THROWS); length = 0; /** goes up when everything starts again */ life = 0;
   /** surveys: corner x y, axis x y, steps along and across, height, place on the stage */
   private sites = new Float64Array(MOST_SITES * SITE); private count = 0;
-  private track: Track; private done = 0; private last: Burst | null = null; private rest = new Float64Array(10); private hint = NaN; private at = { s: 0, d: 0 }; private c = centrePoint(); private surface = surfacePoint(); private near: Solid[] = []; private slope = { x: 0, y: 0, z: 1 }; private ax = 1; private ay = 0;
+  private track: Track; private done = 0; private last: Burst | null = null; private rest = new Float64Array(11); private hint = NaN; private at = { s: 0, d: 0 }; private c = centrePoint(); private surface = surfacePoint(); private near: Solid[] = []; private slope = { x: 0, y: 0, z: 1 }; private ax = 1; private ay = 0;
 
   constructor(track: Track) { this.track = track; }
   clear() { this.life++; this.length = this.done = this.count = 0; this.last = null; this.rest.fill(0); }
@@ -50,10 +50,12 @@ export class Throws {
     // whoever only brushes past something loses hardly anything
     const hard = Math.max(0, b.force - .8), rub = clamp(b.slide - 1.5, 0, 14) * (.2 + .8 * Math.min(1, b.force / .15)), high = b.z - b.floor; let place = 0; for (let k = state.dents.length - 1; k >= 0; k--) { const d = state.dents[k]; if (b.t > d.t0 - .05 && b.t < d.t1 + .05) { place = d.y; break; } }
     const paint = place > 1.3 ? high < .34 ? LIP : FRONT : place < -.9 ? REAR : SIDE, wide = .10 + .02 * hard;
-    this.some(KIND.paint, 12 * hard + .12 * rub, b, wide * 1.6, .16, .03, .03, paint); this.some(KIND.plastic, (high < .62 || place > 1.3 ? 12 : 4) * hard + .03 * rub, b, wide * 1.6, .12, .04, .03, SHELL.get(paint));
-    // a hard blow shakes the dried dirt out of the wheel arches
-    if (hard > 1.2) this.some(KIND.clod, 15 * hard, b, .75, .10, .5, .12, ASH, 1);
-    if (b.made === 'wood') { this.some(KIND.spark, Math.min(14 * hard - 10, 160), b, .24, .12, 0, .05); this.some(KIND.splinter, 20 * hard + .2 * rub, b, wide, .30, .02, .03); this.some(KIND.bark, 14 * hard + .3 * rub, b, wide, .34, .02, .05); if (hard > 1.5) this.shake(b, hard); }
+    this.some(KIND.paint, 6 * hard + .12 * rub, b, wide * 1.6, .16, .03, .03, paint); this.some(KIND.plastic, (high < .62 || place > 1.3 ? 16 : 5) * hard + .03 * rub, b, wide * 1.6, .12, .04, .03, SHELL.get(paint));
+    // a hard blow shakes the dirt out of the wheel arches and off the nose
+    if (hard > 1.2) { this.some(KIND.clod, 15 * hard, b, .75, .10, .5, .12, ASH, 1); if (b.made !== 'earth') this.some(KIND.clod, 12 * hard, b, wide * 1.6, .16, .05, .05); }
+    // and the water off everything, when it is wet (bits.wgsl)
+    this.some(KIND.drop, 16 * hard, b, wide * 1.8, .22, .05, .05);
+    if (b.made === 'wood') { this.some(KIND.spark, Math.min(4 * hard - 8, 40), b, .24, .12, 0, .05); this.some(KIND.splinter, 20 * hard + .2 * rub, b, wide, .30, .02, .03); this.some(KIND.bark, 14 * hard + .3 * rub, b, wide, .34, .02, .05); if (hard > 1.5) this.shake(b, hard); }
     else if (b.made === 'stone') { this.some(KIND.spark, Math.min(14 * hard, 170) + .6 * rub, b, .22, .10, 0, .05); this.some(KIND.chip, 7 * hard + .22 * rub, b, wide, .10, .02, .03); }
     else if (b.made === 'metal') this.some(KIND.spark, Math.min(14 * hard, 170) + .5 * rub, b, .22, .10, 0, .05);
     else if (b.made === 'earth') this.some(KIND.clod, 16 * hard + .45 * rub, b, .30, .08, .1, .05);
@@ -65,7 +67,7 @@ export class Throws {
   }
   private glass(b: Burst) {
     const i = infoOf(b.part), wide = (b.part >= ID.rear ? i.hi[0] - i.lo[0] : i.hi[1] - i.lo[1]) * .46, high = (i.hi[2] - i.lo[2]) * .46;
-    if (b.part === ID.windscreen && b.force < 1) this.add(KIND.shard, b.force > .4 ? 40 : 12, b, .06, .06, .02, .02, CLEAR); else if (b.force < .5) this.add(KIND.crumb, 16, b, wide, high, 0, .5); else this.add(KIND.crumb, Math.round(1450 * wide * high * 4), b, wide, high, 0, .20);
+    if (b.part === ID.windscreen && b.force < 1) this.add(KIND.shard, b.force > .4 ? 40 : 12, b, .06, .06, .02, .02, CLEAR); else if (b.force < .5) this.add(KIND.crumb, 16, b, wide, high, 0, .5); else this.add(KIND.crumb, Math.round(850 * wide * high * 4), b, wide, high, 0, .20);
   }
   private lamp(b: Burst) {
     const p = b.part, tail = p === ID.tailL || p === ID.tailR, corner = p === ID.cornerL || p === ID.cornerR, i = infoOf(p), wide = (i.hi[0] - i.lo[0]) * .5, high = (i.hi[2] - i.lo[2]) * .5;

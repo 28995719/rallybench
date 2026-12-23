@@ -65,7 +65,15 @@ fn hurt_lamp_(i: HurtOut) -> vec4f {
   var o = mix(inside, pale * light * (.45 + .85 * rough), sat(back.solid / pixel + .4)); let thin = min(1.0, .55 / pixel); let line = clamp((.27 + .5 * pixel - front.crack) / pixel, 0, 1) * thin; let near = exp(-max(front.solid, 0) / select(2.4, .7, clear)) * select(.55, .45, clear);
   let glass = select(whole + inside * tint * .30, whole * .80 + inside * .42, clear); let shard = mix(mix(glass, pale * light * 1.1, near), light * select(tint * .45 + .30, vec3f(.92, 1.0, .96), clear), line * (.55 + .45 * lamp_hash(front.id, 5.5).x)); o = mix(o, shard, sat(front.solid / pixel + .4)); return vec4f(o, hurt_tag(i));
 }
-fn hurt_mirror_(i: HurtOut) -> vec4f { let v = normalize(C.cam - i.p); let h = H.parts[part_id(i)]; var n = normalize(i.normal); let s = cells(i.rest.xyz * 31.0 + 3.0); if (h.loose >= 0) { n = normalize(n + (s.any * 2 - 1) * .16); } return vec4f(outside_mirror(reflect(-v, n), .03) * .75 * select(1.0, smoothstep(.0, .035, s.edge), h.loose >= 0), hurt_tag(i)); }
+/** A mirror cracks from one point to the rim, with a few arcs between the rays, and every piece leans another way. q = place on it from its middle, mm. xy = lean, -1 .. 1; z = distance to the next crack, mm. */
+fn mirror_crack(q: vec2f, seed: f32) -> vec3f {
+  let d = q - vec2f(60 * (fract(seed * 7.3) - .5), 34 * (fract(seed * 3.1) - .5)); let l = length(d); let a = (atan2(d.y, d.x) / 6.28318 + .5) * 11.0; let i = floor(a); let ray = vec3f(i - 1 + .7 * mirror_any(i - 1, seed), i + .7 * mirror_any(i, seed), i + 1 + .7 * mirror_any(i + 1, seed));
+  let late = a < ray.y; let from_ray = select(ray.y, ray.x, late); let to_ray = select(ray.z, ray.y, late); let id = select(i, i - 1, late); let r1 = 9 + 16 * mirror_any(id + 40, seed); let r2 = r1 + 14 + 40 * mirror_any(id + 80, seed); let ring = select(0.0, 1.0, l > r1) + select(0.0, 1.0, l > r2);
+  return vec3f(vec2f(mirror_any(id + 120 + 20 * ring, seed), mirror_any(id + 200 + 20 * ring, seed)) * 2 - 1, min(min(a - from_ray, to_ray - a) * .571 * l, min(abs(l - r1), abs(l - r2))));
+}
+/** A number of its own for the ray i, the same for the first and the last one. */
+fn mirror_any(i: f32, seed: f32) -> f32 { let k = i - 11 * floor(i / 11) + 11 * floor(i / 20); return fract(sin(k * 12.9898 + seed * 78.233) * 43758.547); }
+fn hurt_mirror_(i: HurtOut) -> vec4f { let v = normalize(C.cam - i.p); let h = H.parts[part_id(i)]; var n = normalize(i.normal); let step = 700.0 * (length(dpdx(i.rest.xyz)) + length(dpdy(i.rest.xyz))); var line = 1.0; if (h.loose >= 0) { let s = mirror_crack(vec2f(abs(i.rest.x) - .86, i.rest.z - .975) * 1000.0, h.seed); n = normalize(n + vec3f(s.x, 0, s.y) * .11); line = mix(.45, 1.0, sat((s.z - .25) / max(step, .4))); } return vec4f(outside_mirror(reflect(-v, n), .03) * .75 * line, hurt_tag(i)); }
 /** Panes: cracks.wgsl and panes.wgsl. A blow that knocks a pane out breaks it at the same moment. */
 fn pane_now(i: HurtOut) -> PaneNow { let k = part_id(i); let h = H.parts[k]; return PaneNow(h.at, select(-1.0, max(h.loose, h.gone), k >= FIRST_PANE), select(-1.0, h.gone, k >= FIRST_PANE), h.seed, vec2f(0)); }
 fn hurt_glass_(i: HurtOut) -> vec4f { return pane_light(as_car(i), i.rest.xyz, turn(nodes[i.id & 255u], normalize(i.still.xyz)), pane_now(i)); }

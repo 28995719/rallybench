@@ -13,6 +13,8 @@ struct FxFrame {
   lens: vec4f,                          // radius of the opening of the lens, 1 / distance where it is sharp, log2 of the distance of the car, light of the flame at the exhaust
   flame: vec4f,                         // its length, which shape, strength; how much detail there may be, 0 .. 1
   veil: vec4f,                          // mist behind the car that shows no parcels: area per metre of its way, bend of the way, speed, how far it reaches
+  steam: vec4f,                         // out of the engine: seconds since the leak began, its size, how long a parcel can be seen, turning of the car, rad/s
+  steam2: vec4f,                        // where it leaks across the car, m; 1 = the bonnet is gone; 1 = seen from the seat; parcels now
 }
 @group(1) @binding(0) var<uniform> X: FxFrame;
 
