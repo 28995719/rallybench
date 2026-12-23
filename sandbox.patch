@@ -12,10 +12,25 @@ index 0000000..5666375
 +
 +The sandbox uses the original stage's baked terrain. Driving outside its supported corridor returns the car to the starting area. Large boulders remain fixed.
 diff --git a/src/app/app.ts b/src/app/app.ts
-index dce27ba..3bae988 100644
+index dce27ba..bf81f7b 100644
 --- a/src/app/app.ts
 +++ b/src/app/app.ts
-@@ -37,7 +37,7 @@ export class App {
+@@ -6,6 +6,7 @@
+ import type { HudState, Phase, Settings } from '../types';
+ import { DEFAULT_SETTINGS } from '../types';
+ import { initGpu, Unsupported, type Gpu } from '../core/gpu';
++import { ResolutionProbe } from './resolution_probe';
+ import { mat4 } from '../core/math';
+ import { Game } from '../game/game';
+ import { fingerprint } from '../game/record';
+@@ -31,13 +32,14 @@ const MODERATE = 1920 * 1080;
+ const SETTLE = 24;
+ 
+ export class App {
++  readonly resolution = new ResolutionProbe();
+   settings: Settings; readonly pace = new Pace(); readonly sound = new Sound(); ui: UI | null = null; gpu!: Gpu; scene!: Scene; track!: Track; stats!: Stats; game: Game | null = null; film: FilmMoment | null = null; times: Record<string, number> = {}; readonly files = new Files('assets/');
+   private robot: Robot | null = null; private raf = 0; private last = 0; private lastDraw = 0; private time = 0; private since = 0; private pictures = 0; private settle = SETTLE; private dead = false; private faults = 0; private phase: Phase | '' = ''; private idleMouse = 0; private wake: WakeLockSentinel | null = null; private outside = mat4.create(); /** the look of the damaged car has arrived */ private damaged: Promise<void> = Promise.resolve();
+ 
    constructor(readonly canvas: HTMLCanvasElement, readonly p: Params) {
      this.settings = p.ui && !p.test ? loadSettings() : { ...DEFAULT_SETTINGS }; if (p.quality) this.settings.quality = p.quality; if (p.grain !== null) this.settings.grain = p.grain;
      canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;display:block;touch-action:none;outline:none';
@@ -24,6 +39,47 @@ index dce27ba..3bae988 100644
    }
  
    // ---------------------------------------------------------------- start
+@@ -64,7 +66,7 @@ export class App {
+   private async warmUp(tell: (done: number) => void) {
+     const G = this.game!, S = this.scene, st = this.settings; await this.settleSize(); const places: [number, Settings['quality'] | null, typeof G.camera][] = this.p.test ? [[Math.max(this.p.s ?? 20, 11), null, 'cockpit']] : [[20, null, 'cockpit'], [520, null, 'cockpit'], [560, null, 'chase'], [900, null, 'trackside'], [1200, null, 'cockpit'], [1200, null, 'trackside'], [60, null, 'trackside']];
+     let n = 0; const steps = places.length + 4; for (const [s, , cam] of places) { tell(n++ / steps); G.demo(s); G.camera = cam; for (let k = 0; k < 3; k++) { G.update(1 / 60); this.time += 1 / 60; S.fit(st.maxPixels, this.first, this.pace.scale, performance.now()); S.draw(G, G.hud, st, this.time, 1 / 60); } await S.done(); await nextFrame(); if (this.dead) return; }
+-    await this.calibrate(() => tell(n++ / steps)); if (this.dead) return; this.choose(); this.preset(); G.camera = this.p.cam ?? 'cockpit'; G.toMenu(); S.restart(G);
++    if (this.p.test || this.p.scale !== null || this.p.w) await this.calibrate(() => tell(n++ / steps)); if (this.dead) return; if (this.p.test) this.choose(); this.preset(); G.camera = this.p.cam ?? 'cockpit'; G.toMenu(); S.restart(G);
+     // the pictures in the size that was chosen
+     for (let k = 0; k < 3; k++) { G.update(1 / 60); this.time += 1 / 60; S.fit(st.maxPixels, this.pace.size, this.pace.scale, performance.now()); S.draw(G, G.hud, this.settings, this.time, 1 / 60); await S.done(); }
+   }
+@@ -104,7 +106,7 @@ export class App {
+     const p = this.p, G = this.game; if (this.dead) return;
+     if (G) {
+       G.input.attach(window, this.canvas); const unlock = () => this.sound.unlock(); for (const e of ['keydown', 'pointerdown', 'touchend']) addEventListener(e, unlock, true); if (p.test) unlock();
+-      addEventListener('keydown', e => { if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.ui?.modal) this.fullscreen(); }); document.addEventListener('visibilitychange', () => { this.sound.hide(document.hidden); this.pace.fresh(); this.last = 0; this.keepAwake(); }); addEventListener('blur', () => { if (!this.p.test && !G.input.analogSteer && !G.input.analogPedals) G.pause(); }); addEventListener('pointermove', () => { this.idleMouse = 0; });
++      addEventListener('keydown', e => { if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.ui?.modal) this.fullscreen(); }); document.addEventListener('visibilitychange', () => { this.sound.hide(document.hidden); this.pace.fresh(); this.resolution.resetClock(); this.last = 0; this.keepAwake(); }); addEventListener('blur', () => { if (!this.p.test && !G.input.analogSteer && !G.input.analogPedals) G.pause(); }); addEventListener('pointermove', () => { this.idleMouse = 0; });
+       if (p.auto) G.demo(p.s ?? undefined); else if (p.s !== null) { G.demo(p.s); G.auto = false; this.stand(p.s); if (p.dmg) G.strike(p.dmg); } else if (p.keys) G.start(); if (p.keys) this.robot = new Robot(p.keys); this.ui?.ready(); this.damaged = this.scene.R.car.loadDamage(this.files).catch(e => console.warn('damage will not be seen:', String(e)));
+     }
+     this.raf = requestAnimationFrame(this.tick);
+@@ -117,18 +119,18 @@ export class App {
+   private flying = 0; private landed = () => { this.flying--; };
+   private sent() { this.flying++; this.gpu.queue.onSubmittedWorkDone().then(this.landed, this.landed); }
+   private tick = (now: number) => {
+-    if (this.dead) return; this.raf = requestAnimationFrame(this.tick); if (!this.pace.refresh(now, this.flying)) return;
++    if (this.dead) return; this.raf = requestAnimationFrame(this.tick); if (!(this.p.test || this.p.scale !== null || this.p.w ? this.pace.refresh(now, this.flying) : this.resolution.refresh(now, this.flying))) return;
+     try { if (this.film) this.drawFilm(now); else this.drawGame(now); this.faults = 0; } catch (e) { if (++this.faults === 1) console.error(e); if (this.faults > 20) this.fail(e); }
+   };
+ 
+   private drawGame(now: number) {
+     const G = this.game!, S = this.scene, p = this.p, t0 = performance.now(), real = this.last ? now - this.last : 1000 / 60; this.last = now; const dt = p.step ? 1 / p.step : Math.min(this.pace.smooth(real), 100) / 1000; this.since += dt; this.robot?.update(this.since);
+     G.input.enabled = !this.ui?.modal; const hudKey = G.input.actions; G.update(dt); if (hudKey.has('hud')) this.toggleHud(); const h: HudState = G.hud; if (h.phase !== this.phase) this.enter(h.phase); this.ui?.update(h, G.playRate); if (p.audio) this.sound.update(G, h, dt, G.flow === 0, S.wiperPhase); this.mouse(dt);
+-    const sized = S.fit(this.settings.maxPixels, this.pace.size, this.pace.scale, now); if (sized) this.settle = SETTLE;
++    const probing = !(p.test || p.scale !== null || p.w); if (probing) { this.pace.size = 1; this.pace.scale = this.resolution.scale; } const sized = S.fit(this.settings.maxPixels, this.pace.size, this.pace.scale, now); if (sized) this.settle = SETTLE;
+     // in the pause the picture stays as it is; it is drawn again only when something has changed
+     const paused = h.phase === 'pause'; if (paused && this.settle <= 0) { this.lastDraw = 0; if (p.stats) this.stats.show(now); return; } if (paused) this.settle--; const step = paused ? 0 : dt * G.flow; this.time += step; S.frame.flow = G.flow;
+-    G.open = S.draw(this.moment(G), h, this.settings, this.time, step).tanY; this.sent(); const cpu = performance.now() - t0, ms = this.lastDraw ? now - this.lastDraw : real; this.lastDraw = now; const T = S.R.timer.ms, gpu = T['(gpu)'] ?? 0; this.stats.add(ms, cpu, gpu, G.car.s);
+-    if (!paused) { this.pace.step(gpu, ms, now, h.phase === 'menu' || h.phase === 'finish' || h.phase === 'countdown' || G.view.cut, h.phase === 'replay' ? 'replay' : G.view.mode === 'cockpit' ? 'seat' : 'outside'); if (this.pace.relearn()) this.finer(); this.slow(ms); } if (p.stats) this.stats.show(now, `${h.phase} s ${G.car.s.toFixed(1)}  d ${G.car.d.toFixed(2)}  ${(G.car.speed * 3.6).toFixed(0)} km/h`); if (++this.pictures === p.frames) this.ready();
++    const ticket = this.resolution.ticket(); G.open = S.draw(this.moment(G), h, this.settings, this.time, step).tanY; if (probing && !paused && h.phase === 'drive') this.gpu.queue.onSubmittedWorkDone().then(() => this.resolution.record(performance.now() - t0, ticket), () => {}); this.sent(); const cpu = performance.now() - t0, ms = this.lastDraw ? now - this.lastDraw : real; this.lastDraw = now; const T = S.R.timer.ms, gpu = T['(gpu)'] ?? 0; this.stats.add(ms, cpu, gpu, G.car.s);
++    if (!paused && !probing) { this.pace.step(gpu, ms, now, h.phase === 'menu' || h.phase === 'finish' || h.phase === 'countdown' || G.view.cut, h.phase === 'replay' ? 'replay' : G.view.mode === 'cockpit' ? 'seat' : 'outside'); if (this.pace.relearn()) this.finer(); this.slow(ms); } if (p.stats) this.stats.show(now, `${h.phase} s ${G.car.s.toFixed(1)}  d ${G.car.d.toFixed(2)}  ${(G.car.speed * 3.6).toFixed(0)} km/h`); if (++this.pictures === p.frames) this.ready();
+   }
+ 
+   /** ?out=200&dist=6&up=1.6: another camera, degrees around the car (0 = in front of it) */
 diff --git a/src/app/frame.ts b/src/app/frame.ts
 index e01065f..600f0de 100644
 --- a/src/app/frame.ts
@@ -64,6 +120,45 @@ index 7ebbe6b..1fa707a 100644
  };
  
  /** What a picture costs, milliseconds. */
+diff --git a/src/app/resolution_probe.ts b/src/app/resolution_probe.ts
+new file mode 100644
+index 0000000..b4549a8
+--- /dev/null
++++ b/src/app/resolution_probe.ts
+@@ -0,0 +1,33 @@
++/** Probe completed frames and retain the last scale that meets the frame budget. */
++export class ResolutionProbe {
++  scale = .4;
++  locked = false;
++  private good = .4;
++  private samples: number[] = [];
++  private warm = 8;
++  private due = 0;
++  private generation = 0;
++  refresh(now: number, flying: number): boolean {
++    if (document.hidden || flying > 1) return false;
++    if (!this.due) this.due = now;
++    if (now + .5 < this.due) return false;
++    this.due = Math.max(this.due + 1000 / 30, now - 1000 / 30);
++    return true;
++  }
++  ticket() { return this.generation; }
++  record(ms: number, ticket: number) {
++    if (this.locked || ticket !== this.generation || !Number.isFinite(ms)) return;
++    if (this.warm > 0) { this.warm--; return; }
++    this.samples.push(ms);
++    if (this.samples.length < 24) return;
++    const sorted = this.samples.sort((a, b) => a - b);
++    if (sorted[Math.floor(sorted.length * .8)] > 32) { this.scale = this.good; this.locked = true; }
++    else {
++      this.good = this.scale;
++      if (this.scale >= 1) this.locked = true;
++      else this.scale = Math.min(1, Math.round((this.scale + .05) * 100) / 100);
++    }
++    this.generation++; this.samples = []; this.warm = 8;
++  }
++  resetClock() { this.due = 0; this.samples = []; this.warm = 8; this.generation++; }
++}
 diff --git a/src/app/scene.ts b/src/app/scene.ts
 index 694a044..0c8b93c 100644
 --- a/src/app/scene.ts
@@ -404,7 +499,7 @@ index 01f23e2..6e9a0f7 100644
  
    /** Copy the empty draw arguments; must run outside of a pass. */
 diff --git a/src/render/wgsl/cabin_taa.wgsl b/src/render/wgsl/cabin_taa.wgsl
-index 3c2f123..7dc0a39 100644
+index 3c2f123..bd8e0f2 100644
 --- a/src/render/wgsl/cabin_taa.wgsl
 +++ b/src/render/wgsl/cabin_taa.wgsl
 @@ -29,7 +29,7 @@ fn history_at(uv: vec2f, size: vec2f) -> vec4f {
@@ -412,7 +507,7 @@ index 3c2f123..7dc0a39 100644
    let step = textureLoad(moves, zp, 0).xy; let back = i.uv - step; var a = 1.0; var h = now;
    if (U.x < .5 && all(back > vec2f(0)) && all(back < vec2f(1))) {
 -    let old = history_at(back, size); let px = length(step * size); let o = ycc(squash(max(old.rgb, vec3f(0)))); let e = max(dev * mix(1.6, 1.0, sat(px / 12)), vec3f(4e-5)); let r = abs(o - mean) / e; let k = max(r.x, max(r.y, r.z)); h = select(o, mean + (o - mean) / k, k > 1); h = clamp(h, lo, up); a = mix(.07, .16, sat(px / 16));
-+    let old = history_at(back, size); let px = length(step * size); let o = ycc(squash(max(old.rgb, vec3f(0)))); let e = max(dev * mix(1.6, 1.0, sat(px / 12)), vec3f(4e-5)); let r = abs(o - mean) / e; let k = max(r.x, max(r.y, r.z)); h = select(o, mean + (o - mean) / k, k > 1); h = clamp(h, lo, up); a = mix(.4, .8, sat(px / 16));
++    let old = history_at(back, size); let px = length(step * size); let o = ycc(squash(max(old.rgb, vec3f(0)))); let e = max(dev * mix(1.6, 1.0, sat(px / 12)), vec3f(4e-5)); let r = abs(o - mean) / e; let k = max(r.x, max(r.y, r.z)); h = select(o, mean + (o - mean) / k, k > 1); h = clamp(h, lo, up); a = mix(.15, .45, sat(px / 16));
    }
    return vec4f(max(unsquash(rgb(mix(h, now, a))), vec3f(0)), 1);
  }
@@ -465,7 +560,7 @@ index c7c3089..59d2066 100644
    for (var k = 0u; k < n; k++) {
      let p = parts[first + k];
 diff --git a/src/render/wgsl/taa.wgsl b/src/render/wgsl/taa.wgsl
-index ac7bc91..4ab1c43 100644
+index ac7bc91..a69d85a 100644
 --- a/src/render/wgsl/taa.wgsl
 +++ b/src/render/wgsl/taa.wgsl
 @@ -39,7 +39,7 @@ struct Out { @location(0) color: vec4f, @location(1) motion: vec4f }        // m
@@ -473,7 +568,7 @@ index ac7bc91..4ab1c43 100644
      if (old.a > .02) {
        let px = length(step * P.outSize); let g = mix(1.35, 1.0, sat(px / 24)); let q = ycc(squash(max(old.rgb / old.a, vec3f(0)))); let e = max(dev * g, vec3f(1e-4)); let r = (q - mean) / e; let k = max(abs(r.x), max(abs(r.y), abs(r.z))); h = select(q, mean + (q - mean) / k, k > 1); h = clamp(h, lo, up);
 -      a = mix(.075, .2, sat(px / 40)); a = mix(a, 1, .0);
-+      a = mix(.4, .8, sat(px / 40));
++      a = mix(.15, .45, sat(px / 40));
      }
    }
    o.color = vec4f(max(unsquash(rgb(mix(h, now, a))), vec3f(0)), 1); return o;
